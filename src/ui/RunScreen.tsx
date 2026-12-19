@@ -339,7 +339,14 @@ function RouteChoices({ run, onChoose }: { run: RunState; onChoose: (id: string)
       <p className="hint">选一条路。体力和异常会带到下一场，只有泉眼和药品能补。</p>
       {run.choices.map((node) => (
         <button key={node.id} type="button" className={`route-node kind-${node.kind}`} onClick={() => onChoose(node.id)}>
-          <b>{node.title}</b>
+          <b>
+            {node.title}
+            {(node.kind === 'battle' || node.kind === 'elite' || node.kind === 'boss') && (
+              <i className={`format-tag ${node.format === 'doubles' ? 'doubles' : ''}`}>
+                {node.format === 'doubles' ? '双打' : '单打'}
+              </i>
+            )}
+          </b>
           <small>{node.detail}</small>
         </button>
       ))}

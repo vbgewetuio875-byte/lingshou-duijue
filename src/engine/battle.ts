@@ -19,7 +19,7 @@ import {
   thresholdBoostRule,
   typePowerFactor,
 } from './ability.ts'
-import { chooseAiAction, chooseAiReplacement } from './ai.ts'
+import { chooseAiActions, chooseAiReplacement } from './ai.ts'
 import { itemById } from '../../data/items.ts'
 import { relicById } from '../../data/relics.ts'
 import { computeDamage, critDenominator, pokeRoundDiv, rollMultiHit, scaleFloor } from './damage.ts'
@@ -30,11 +30,20 @@ import { applyBattleItem } from './items.ts'
 import { effectivenessOf } from './effectiveness.ts'
 import {
   activeMon,
+  emptyField,
+  fieldMons,
+  fillOpeningSlots,
+  formatOf,
   hasLockedDebuff,
+  livingSlots,
   lockMessage,
+  monAt,
+  slotsOf,
   stageOf,
+  syncActive,
   zeroStages,
   type Action,
+  type BattleFormat,
   type BattleMon,
   type BattleState,
   type Frame,
@@ -43,7 +52,18 @@ import {
   type SideId,
   type TurnResult,
 } from './model.ts'
-import { partyFromIds } from './mon.ts'
+import { partyFromIdsFormat } from './mon.ts'
+import {
+  benchIndices,
+  clearTurnFlags,
+  emptySlots,
+  isSpread,
+  resolveAims,
+  screenFactor,
+  tailwindTurns,
+  tickField,
+  type Aim,
+} from './targets.ts'
 import { effectiveSpeed, orderActions, type OrderItem } from './order.ts'
 import { rngFromState, type Rng } from './rng.ts'
 import { applyResidual, resolveInterrupt } from './status.ts'
@@ -113,7 +133,11 @@ function itemLegal(state: BattleState, side: SideId, action: Extract<Action, { k
   if (!item) return false
   const mon = state.player.party[action.target]
   if (!mon) return false
-  if (item.effect.kind === 'statStage' && action.target !== state.player.active) return false
+  if (item.effect.kind === 'statStage') {
+    const slot = action.slot ?? 0
+    const actorIndex = slotsOf(state.player)[slot] ?? state.player.active
+    if (action.target !== actorIndex) return false
+  }
   return applyBattleItem(structuredClone(mon), item).ok
 }
 
@@ -134,36 +158,59 @@ function outOfPp(mon: BattleMon): boolean {
   return mon.moves.length === 0 || mon.moves.every((slot) => slot.pp <= 0)
 }
 
+function actorAt(state: BattleState, side: SideId, slot = 0): BattleMon {
+  return monAt(state[side], slot) ?? activeMon(state[side])
+}
+
+function speedOf(state: BattleState, side: SideId, mon: BattleMon): number {
+  const speed = effectiveSpeed(mon)
+  return tailwindTurns(state, side) > 0 ? speed * 2 : speed
+}
+
 export function isLegal(state: BattleState, side: SideId, action: Action): boolean {
   if (state.phase !== 'battle') return false
-  const mon = activeMon(state[side])
-  if (mon.fainted) return false
+  const slot = action.slot ?? 0
+  const mon = monAt(state[side], slot)
+  if (!mon || mon.fainted) return false
   if (action.kind === 'switch') {
     const next = state[side].party[action.index]
-    return Boolean(next && !next.fainted && action.index !== state[side].active)
+    const occupied = slotsOf(state[side]).includes(action.index)
+    return Boolean(next && !next.fainted && !occupied)
   }
   if (action.kind === 'item') return itemLegal(state, side, action)
   if (action.index === -1) return outOfPp(mon)
-  const slot = mon.moves[action.index]
-  return Boolean(slot && slot.pp > 0 && moveById(slot.id))
+  const moveSlot = mon.moves[action.index]
+  return Boolean(moveSlot && moveSlot.pp > 0 && moveById(moveSlot.id))
 }
 
 function toOrder(state: BattleState, side: SideId, action: Action): OrderItem {
-  const mon = activeMon(state[side])
+  const slot = action.slot ?? 0
+  const mon = actorAt(state, side, slot)
   if (action.kind === 'switch') {
-    return { side, kind: 'switch', index: action.index, priority: 0, speed: effectiveSpeed(mon) }
+    return { side, slot, kind: 'switch', index: action.index, priority: 0, speed: speedOf(state, side, mon) }
   }
   if (action.kind === 'item') {
-    return { side, kind: 'item', index: action.target, itemId: action.itemId, priority: 6, speed: effectiveSpeed(mon) }
+    return {
+      side,
+      slot,
+      kind: 'item',
+      index: action.target,
+      itemId: action.itemId,
+      priority: 6,
+      speed: speedOf(state, side, mon),
+    }
   }
   const move = lookupMove(mon, action.index)
   return {
     side,
+    slot,
     kind: 'move',
     index: action.index,
+    targetSide: action.target?.side,
+    targetSlot: action.target?.slot,
     priority: (move?.priority ?? 0) + typePriorityBonus(mon, move),
     priorityClass: absolutePriority(mon, move) ? 1 : 0,
-    speed: effectiveSpeed(mon),
+    speed: speedOf(state, side, mon),
   }
 }
 
@@ -174,7 +221,15 @@ function lookupMove(mon: BattleMon, index: number): MoveData | null {
   return moveById(slot.id) ?? null
 }
 
-export function openFromSides(player: Side, foe: Side, seed: number, relics: readonly string[] = []): TurnResult {
+export function openFromSides(
+  player: Side,
+  foe: Side,
+  seed: number,
+  relics: readonly string[] = [],
+  format: BattleFormat = 'singles',
+): TurnResult {
+  fillOpeningSlots(player, format)
+  fillOpeningSlots(foe, format)
   const state: BattleState = {
     player,
     foe,
@@ -185,13 +240,22 @@ export function openFromSides(player: Side, foe: Side, seed: number, relics: rea
     log: [],
     relics: [...relics],
     relicGuardUsed: false,
+    format,
+    field: emptyField(),
   }
   const log = createLog(state)
-  log.step('对决开始！', 'neutral')
-  log.step(`对手派出了 ${activeMon(state.foe).name}！`, 'switch', { hintSide: 'foe' })
-  applyEntryBoost(state, activeMon(state.foe), 'foe', log)
-  log.step(`去吧！${activeMon(state.player).name}！`, 'switch', { hintSide: 'player' })
-  applyEntryBoost(state, activeMon(state.player), 'player', log)
+  log.step(format === 'doubles' ? '双打对决开始！' : '对决开始！', 'neutral')
+  for (const entry of livingSlots(state.foe)) {
+    entry.mon.justEntered = true
+    log.step(`对手派出了 ${entry.mon.name}！`, 'switch', { hintSide: 'foe' })
+    applyEntryBoost(state, entry.mon, 'foe', log)
+  }
+  for (const entry of livingSlots(state.player)) {
+    entry.mon.justEntered = true
+    if (entry.mon.uid) entry.mon.appeared = true
+    log.step(`去吧！${entry.mon.name}！`, 'switch', { hintSide: 'player' })
+    applyEntryBoost(state, entry.mon, 'player', log)
+  }
   applyRelicStart(state, log)
   return { state, frames: log.frames }
 }
@@ -202,78 +266,143 @@ export function createBattle(
   level: number,
   seed: number,
   playerStages?: Readonly<Record<string, number>>,
+  format: BattleFormat = 'singles',
 ): TurnResult {
-  return openFromSides(partyFromIds(playerIds, level, playerStages), partyFromIds(foeIds, level), seed)
+  return openFromSides(
+    partyFromIdsFormat(playerIds, level, format, playerStages),
+    partyFromIdsFormat(foeIds, level, format),
+    seed,
+    [],
+    format,
+  )
 }
 
-export function resolveTurn(prev: BattleState, playerAction: Action): TurnResult {
-  if (!isLegal(prev, 'player', playerAction)) return { state: prev, frames: [] }
+function livingPlayerActions(state: BattleState): number[] {
+  return livingSlots(state.player).map((entry) => entry.slot)
+}
+
+export function resolveTurn(prev: BattleState, playerAction: Action | readonly Action[]): TurnResult {
+  const actions = Array.isArray(playerAction) ? [...playerAction] : [playerAction]
+  const needed = livingPlayerActions(prev)
+  if (needed.length === 0) return { state: prev, frames: [] }
+  if (formatOf(prev) === 'singles') {
+    const only = actions[0]
+    if (!only || !isLegal(prev, 'player', only)) return { state: prev, frames: [] }
+  } else {
+    if (actions.length !== needed.length) return { state: prev, frames: [] }
+    for (let i = 0; i < needed.length; i += 1) {
+      const action = actions[i]
+      const slot = needed[i]
+      if (!action || slot === undefined) return { state: prev, frames: [] }
+      if (!isLegal(prev, 'player', { ...action, slot })) return { state: prev, frames: [] }
+    }
+  }
   const state = structuredClone(prev)
   const rng = rngFromState(state)
-  const foeAction = chooseAiAction(state, rng)
-  return playTurn(state, playerAction, foeAction, rng)
+  const foeActions = chooseAiActions(state, rng)
+  const playerReady =
+    formatOf(state) === 'singles'
+      ? actions.map((action) => ({ ...action, slot: action.slot ?? 0 }))
+      : actions.map((action, index) => ({ ...action, slot: needed[index] ?? action.slot ?? 0 }))
+  return playTurn(state, playerReady, foeActions, rng)
 }
 
 /** 测试可以直接指定双方行动。会修改传入的 state。 */
 export function resolveBoth(
   state: BattleState,
-  playerAction: Action,
-  foeAction: Action,
+  playerAction: Action | readonly Action[],
+  foeAction: Action | readonly Action[],
   rng: Rng,
 ): TurnResult {
-  return playTurn(state, playerAction, foeAction, rng)
+  const playerActions = (Array.isArray(playerAction) ? playerAction : [playerAction]).map((action) => ({
+    ...action,
+    slot: action.slot ?? 0,
+  }))
+  const foeActions = (Array.isArray(foeAction) ? foeAction : [foeAction]).map((action) => ({
+    ...action,
+    slot: action.slot ?? 0,
+  }))
+  return playTurn(state, playerActions, foeActions, rng)
 }
 
 export function submitReplacement(prev: BattleState, partyIndex: number): TurnResult {
   if (prev.phase !== 'playerMustSwitch') return { state: prev, frames: [] }
   const next = prev.player.party[partyIndex]
-  if (!next || next.fainted || partyIndex === prev.player.active) return { state: prev, frames: [] }
+  if (!next || next.fainted) return { state: prev, frames: [] }
+  if (slotsOf(prev.player).includes(partyIndex)) return { state: prev, frames: [] }
   const state = structuredClone(prev)
   const rng = rngFromState(state)
   const log = createLog(state)
-  switchTo(state, 'player', partyIndex, log, 'forced')
-  if (activeMon(state.foe).fainted && living(state.foe) > 0) {
-    switchTo(state, 'foe', chooseAiReplacement(state, rng), log, 'forced')
+  const slot = state.switchSlots?.[0] ?? emptySlots(state.player)[0] ?? 0
+  switchTo(state, 'player', partyIndex, log, 'forced', slot)
+  const remain = benchIndices(state.player).length > 0 ? emptySlots(state.player) : []
+  state.switchSlots = remain
+  fillFoeSlots(state, rng, log)
+  if ((state.switchSlots?.length ?? 0) > 0 && benchIndices(state.player).length > 0) {
+    state.phase = 'playerMustSwitch'
+    log.step('选择下一只出战的灵兽。', 'neutral')
+  } else {
+    state.switchSlots = []
+    state.phase = living(state.player) === 0 || living(state.foe) === 0 ? state.phase : 'battle'
+    if (living(state.player) === 0 || living(state.foe) === 0) syncOutcome(state, rng, log)
+    else state.phase = 'battle'
   }
-  state.phase = 'battle'
   log.patchLast()
   return { state, frames: log.frames }
 }
 
-function playTurn(state: BattleState, playerAction: Action, foeAction: Action, rng: Rng): TurnResult {
+function playTurn(state: BattleState, playerActions: Action[], foeActions: Action[], rng: Rng): TurnResult {
   const log = createLog(state)
   for (const side of [state.player, state.foe]) {
-    for (const mon of side.party) mon.movedThisTurn = false
+    side.wideGuard = false
+    for (const mon of side.party) {
+      mon.movedThisTurn = false
+      mon.protect = false
+      mon.helpingHand = false
+      mon.followMe = false
+    }
   }
 
-  const coin = fieldCoinFlip([activeMon(state.player), activeMon(state.foe)])
+  const leads = formatOf(state) === 'singles'
+    ? [activeMon(state.player), activeMon(state.foe)]
+    : [...fieldMons(state.player), ...fieldMons(state.foe)]
+  const coin = formatOf(state) === 'singles' ? fieldCoinFlip(leads) : null
   const ordered = orderActions(
-    [toOrder(state, 'player', playerAction), toOrder(state, 'foe', foeAction)],
+    [...playerActions.map((action) => toOrder(state, 'player', action)), ...foeActions.map((action) => toOrder(state, 'foe', action))],
     rng,
-    { coinFlipMoves: Boolean(coin), moveFirstChance: coin?.firstChance },
+    {
+      coinFlipMoves: Boolean(coin),
+      moveFirstChance: coin?.firstChance,
+      trickRoom: (state.field?.trickRoom ?? 0) > 0,
+    },
   )
   const moveActions = ordered.filter((action) => action.kind === 'move')
   if (coin && moveActions.length >= 2) {
     const first = moveActions[0]
     if (first) {
-      log.step(`${coin.name}无视速度和先制度，由${activeMon(state[first.side]).name}率先出手！`, 'neutral')
+      log.step(`${coin.name}无视速度和先制度，由${actorAt(state, first.side, first.slot ?? 0).name}率先出手！`, 'neutral')
     }
   }
 
   for (const action of ordered) {
-    const mon = activeMon(state[action.side])
-    if (mon.fainted) continue
+    const slot = action.slot ?? 0
+    const mon = monAt(state[action.side], slot)
+    if (!mon || mon.fainted) continue
     if (action.kind === 'switch') {
       const next = state[action.side].party[action.index]
-      if (!next || next.fainted || action.index === state[action.side].active) continue
-      switchTo(state, action.side, action.index, log, 'voluntary')
+      if (!next || next.fainted || slotsOf(state[action.side]).includes(action.index)) continue
+      switchTo(state, action.side, action.index, log, 'voluntary', slot)
       continue
     }
     if (action.kind === 'item') {
       runItem(state, action.side, action.itemId ?? '', action.index, log)
+      mon.movedThisTurn = true
       continue
     }
-    runMove(state, action.side, action.index, rng, log)
+    runMove(state, action.side, action.index, rng, log, false, undefined, slot, {
+      side: action.targetSide ?? (action.side === 'player' ? 'foe' : 'player'),
+      slot: action.targetSlot ?? 0,
+    })
   }
 
   finishTurn(state, rng, log)
@@ -282,12 +411,15 @@ function playTurn(state: BattleState, playerAction: Action, foeAction: Action, r
 
 function finishTurn(state: BattleState, rng: Rng, log: Log) {
   const actors = (['player', 'foe'] as const)
-    .map((side) => ({
-      side,
-      mon: activeMon(state[side]),
-      speed: effectiveSpeed(activeMon(state[side])),
-      tie: rng.next(),
-    }))
+    .flatMap((side) =>
+      livingSlots(state[side]).map((entry) => ({
+        side,
+        slot: entry.slot,
+        mon: entry.mon,
+        speed: speedOf(state, side, entry.mon),
+        tie: rng.next(),
+      })),
+    )
     .filter((entry) => !entry.mon.fainted && entry.mon.hp > 0)
     .sort((a, b) => b.speed - a.speed || a.tie - b.tie)
 
@@ -298,17 +430,15 @@ function finishTurn(state: BattleState, rng: Rng, log: Log) {
     if (!residual.message || residual.damage <= 0) continue
     log.step(residual.message, 'hit', { hintSide: actor.side, delta: -residual.damage })
     if (actor.mon.hp <= 0) {
-      if (!rescueBench(state, actor.side, actor.mon, hpBeforeResidual, log, rng)) faint(state, actor.side, log)
+      if (!rescueBench(state, actor.side, actor.mon, hpBeforeResidual, log, rng)) faintMon(state, actor.side, actor.mon, log)
     } else if (actor.mon.hp < hpBeforeResidual) {
       noteThreshold(actor.mon, hpBeforeResidual, actor.mon.hp, actor.side, log, rng)
     }
   }
   healRelicTurn(state, log)
   healSpring(state, log)
-
-  for (const side of [state.player, state.foe]) {
-    for (const mon of side.party) mon.flinch = false
-  }
+  tickField(state)
+  clearTurnFlags(state)
 
   syncOutcome(state, rng, log)
   if (state.phase !== 'ended') state.turn += 1
@@ -336,15 +466,33 @@ function syncOutcome(state: BattleState, rng: Rng, log: Log) {
     log.step('你赢得了对决！', 'neutral')
     return
   }
-  if (activeMon(state.player).fainted) {
+  fillFoeSlots(state, rng, log)
+  const playerEmpty = emptySlots(state.player).filter(() => benchIndices(state.player).length > 0)
+  if (playerEmpty.length > 0) {
+    state.switchSlots = playerEmpty
     state.phase = 'playerMustSwitch'
     log.step('选择下一只出战的灵兽。', 'neutral')
     return
   }
-  if (activeMon(state.foe).fainted) {
-    switchTo(state, 'foe', chooseAiReplacement(state, rng), log, 'forced')
-  }
+  state.switchSlots = []
   state.phase = 'battle'
+}
+
+function fillFoeSlots(state: BattleState, rng: Rng, log: Log) {
+  for (const slot of emptySlots(state.foe)) {
+    const bench = benchIndices(state.foe)
+    if (bench.length === 0) {
+      const slots = slotsOf(state.foe)
+      slots[slot] = -1
+      state.foe.slots = slots
+      continue
+    }
+    const pick = chooseAiReplacement(state, rng)
+    const index = bench.includes(pick) ? pick : bench[0]
+    if (index === undefined) continue
+    switchTo(state, 'foe', index, log, 'forced', slot)
+  }
+  syncActive(state.foe)
 }
 
 function living(side: BattleState['player']): number {
@@ -357,26 +505,34 @@ function switchTo(
   index: number,
   log: Log,
   reason: 'voluntary' | 'forced',
+  slot = 0,
 ) {
   const bench = state[side]
-  const outgoing = activeMon(bench)
+  const slots = slotsOf(bench)
+  const outgoingIndex = slots[slot] ?? bench.active
+  const outgoing = outgoingIndex >= 0 ? bench.party[outgoingIndex] : undefined
   const incoming = bench.party[index]
   if (!incoming) return
-  if (!outgoing.fainted) {
+  if (outgoing && !outgoing.fainted) {
     scrubFieldExit(outgoing, log)
     outgoing.movedThisTurn = true
   }
-  bench.active = index
+  slots[slot] = index
+  bench.slots = [...slots]
+  if (slot === 0) bench.active = index
+  syncActive(bench)
   if (incoming.uid) incoming.appeared = true
+  incoming.justEntered = true
+  incoming.protectStreak = 0
   scrubFieldExit(incoming, log)
 
   if (side === 'player') {
-    if (reason === 'voluntary' && !outgoing.fainted) {
+    if (reason === 'voluntary' && outgoing && !outgoing.fainted) {
       log.step(`${outgoing.name}，回来吧！`, 'switch', { hintSide: side })
     }
     log.step(`去吧！${incoming.name}！`, 'switch', { hintSide: side })
   } else {
-    if (reason === 'voluntary' && !outgoing.fainted) {
+    if (reason === 'voluntary' && outgoing && !outgoing.fainted) {
       log.step(`${outgoing.name} 被收回了！`, 'switch', { hintSide: side })
     }
     log.step(`对手派出了 ${incoming.name}！`, 'switch', { hintSide: side })
@@ -445,12 +601,14 @@ function rollGamble(
 
 function applyRelicStart(state: BattleState, log: Log) {
   const mods = collectRelicMods(state.relics ?? [])
-  const mon = activeMon(state.player)
-  if (mon.fainted) return
-  for (const boost of mods.startStages) {
-    const relic = (state.relics ?? []).map((id) => relicById(id)).find((item) => item?.effects.some((effect) => effect.kind === 'startStage' && effect.stat === boost.stat))
-    if (relic) log.step(`${relic.name}发动了！`, 'status', { hintSide: 'player' })
-    shiftStage(mon, boost.stat, boost.stages, 'player', log, null)
+  for (const entry of livingSlots(state.player)) {
+    const mon = entry.mon
+    if (mon.fainted) continue
+    for (const boost of mods.startStages) {
+      const relic = (state.relics ?? []).map((id) => relicById(id)).find((item) => item?.effects.some((effect) => effect.kind === 'startStage' && effect.stat === boost.stat))
+      if (relic) log.step(`${relic.name}发动了！`, 'status', { hintSide: 'player' })
+      shiftStage(mon, boost.stat, boost.stages, 'player', log, null)
+    }
   }
 }
 
@@ -464,8 +622,7 @@ function applyRelicSwitch(state: BattleState, mon: BattleMon, side: SideId, log:
   }
 }
 
-function faint(state: BattleState, side: SideId, log: Log) {
-  const mon = activeMon(state[side])
+function faintMon(state: BattleState, side: SideId, mon: BattleMon, log: Log) {
   if (mon.fainted) return
   mon.hp = 0
   mon.fainted = true
@@ -473,6 +630,7 @@ function faint(state: BattleState, side: SideId, log: Log) {
   mon.statusCounter = 0
   mon.confusion = 0
   mon.flinch = false
+  mon.protect = false
   mon.stages = zeroStages()
   mon.debuffLock = null
   log.step(`${mon.name} 倒下了！`, 'faint', { hintSide: side })
@@ -481,26 +639,30 @@ function faint(state: BattleState, side: SideId, log: Log) {
 
 function healRelicTurn(state: BattleState, log: Log) {
   const mods = collectRelicMods(state.relics ?? [])
-  const mon = activeMon(state.player)
-  if (!mon.fainted && mon.hp > 0 && mon.hp < mon.maxHp && mods.endTurnFraction > 0) {
-    const gained = Math.min(mon.maxHp - mon.hp, Math.max(1, Math.floor(mon.maxHp * mods.endTurnFraction)))
-    mon.hp += gained
-    log.step(`${mon.name} 被潮息恢复了 ${gained} 点体力！`, 'heal', { hintSide: 'player', delta: gained })
-  }
-  if (mods.endTurnCure && !mon.fainted && mon.status) {
-    mon.status = null
-    mon.statusCounter = 0
-    log.step(`清露治好了 ${mon.name} 的异常！`, 'status', { hintSide: 'player' })
+  for (const entry of livingSlots(state.player)) {
+    const mon = entry.mon
+    if (!mon.fainted && mon.hp > 0 && mon.hp < mon.maxHp && mods.endTurnFraction > 0) {
+      const gained = Math.min(mon.maxHp - mon.hp, Math.max(1, Math.floor(mon.maxHp * mods.endTurnFraction)))
+      mon.hp += gained
+      log.step(`${mon.name} 被潮息恢复了 ${gained} 点体力！`, 'heal', { hintSide: 'player', delta: gained })
+    }
+    if (mods.endTurnCure && !mon.fainted && mon.status) {
+      mon.status = null
+      mon.statusCounter = 0
+      log.step(`清露治好了 ${mon.name} 的异常！`, 'status', { hintSide: 'player' })
+    }
   }
 }
 
 function healSpring(state: BattleState, log: Log) {
   for (const side of ['player', 'foe'] as const) {
-    const mon = activeMon(state[side])
-    if (mon.abilityId !== 'spring' || mon.fainted || mon.hp <= 0 || mon.hp >= mon.maxHp) continue
-    const gained = Math.min(mon.maxHp - mon.hp, Math.max(1, Math.floor(mon.maxHp / 16)))
-    mon.hp += gained
-    log.step(`${mon.name}的源源不息恢复了 ${gained} 点体力！`, 'heal', { hintSide: side, delta: gained })
+    for (const entry of livingSlots(state[side])) {
+      const mon = entry.mon
+      if (mon.abilityId !== 'spring' || mon.fainted || mon.hp <= 0 || mon.hp >= mon.maxHp) continue
+      const gained = Math.min(mon.maxHp - mon.hp, Math.max(1, Math.floor(mon.maxHp / 16)))
+      mon.hp += gained
+      log.step(`${mon.name}的源源不息恢复了 ${gained} 点体力！`, 'heal', { hintSide: side, delta: gained })
+    }
   }
 }
 
@@ -538,17 +700,19 @@ function noteSpringHit(mon: BattleMon, side: SideId, log: Log) {
 
 function healOnFoeFaint(state: BattleState, log: Log) {
   const mods = collectRelicMods(state.relics ?? [])
-  const ally = activeMon(state.player)
-  if (ally.fainted || ally.hp <= 0) return
-  let heal = mods.foeFaintHeal
-  if (mods.foeFaintFraction > 0) heal += Math.max(1, Math.floor(ally.maxHp * mods.foeFaintFraction))
-  if (heal <= 0 || ally.hp >= ally.maxHp) return
-  const gained = Math.min(ally.maxHp - ally.hp, heal)
-  ally.hp += gained
-  const relic = (state.relics ?? []).map((id) => relicById(id)).find((item) =>
-    item?.effects.some((effect) => effect.kind === 'foeFaintHeal' || effect.kind === 'foeFaintFraction'),
-  )
-  log.step(`${relic?.name ?? '遗物'}让 ${ally.name} 恢复了 ${gained} 点体力！`, 'heal', { hintSide: 'player', delta: gained })
+  for (const entry of livingSlots(state.player)) {
+    const ally = entry.mon
+    if (ally.fainted || ally.hp <= 0) continue
+    let heal = mods.foeFaintHeal
+    if (mods.foeFaintFraction > 0) heal += Math.max(1, Math.floor(ally.maxHp * mods.foeFaintFraction))
+    if (heal <= 0 || ally.hp >= ally.maxHp) continue
+    const gained = Math.min(ally.maxHp - ally.hp, heal)
+    ally.hp += gained
+    const relic = (state.relics ?? []).map((id) => relicById(id)).find((item) =>
+      item?.effects.some((effect) => effect.kind === 'foeFaintHeal' || effect.kind === 'foeFaintFraction'),
+    )
+    log.step(`${relic?.name ?? '遗物'}让 ${ally.name} 恢复了 ${gained} 点体力！`, 'heal', { hintSide: 'player', delta: gained })
+  }
 }
 
 function scrubFieldExit(mon: BattleMon, log: Log) {
@@ -593,9 +757,10 @@ interface Incoming {
 
 function findBenchSaver(state: BattleState, side: SideId, victim: BattleMon): BattleMon | null {
   const party = state[side].party
-  if (party[state[side].active] !== victim) return null
+  if (!slotsOf(state[side]).some((index) => index >= 0 && party[index] === victim)) return null
   for (const mon of party) {
     if (mon === victim || mon.fainted || mon.benchSaveUsed) continue
+    if (slotsOf(state[side]).includes(party.indexOf(mon))) continue
     if (benchSaveRule(mon)) return mon
   }
   return null
@@ -709,8 +874,12 @@ function chooseAim(
   log: Log,
   preset?: 'self' | 'foe',
 ): 'self' | 'foe' {
-  const base = preset ?? move.target
-  const rule = fieldRandomTarget([activeMon(state.player), activeMon(state.foe)])
+  const base: 'self' | 'foe' = preset ?? (move.target === 'self' ? 'self' : 'foe')
+  const rule = fieldRandomTarget(
+    formatOf(state) === 'singles'
+      ? [activeMon(state.player), activeMon(state.foe)]
+      : [...fieldMons(state.player), ...fieldMons(state.foe)],
+  )
   if (!rule || rule.exempt(actor)) return base
   const aim = rng.next() < rule.selfTargetChance ? 'self' : 'foe'
   if (aim !== base) {
@@ -734,8 +903,10 @@ function runMove(
   log: Log,
   fromExtra = false,
   aimPreset?: 'self' | 'foe',
+  actorSlot = 0,
+  chosen?: { side: SideId; slot: number },
 ) {
-  const mon = activeMon(state[side])
+  const mon = actorAt(state, side, actorSlot)
   mon.movedThisTurn = true
   const foeSide = opposite(side)
 
@@ -748,7 +919,7 @@ function runMove(
     })
   }
   if (mon.hp <= 0) {
-    if (!rescueBench(state, side, mon, hpBeforeInterrupt, log, rng)) faint(state, side, log)
+    if (!rescueBench(state, side, mon, hpBeforeInterrupt, log, rng)) faintMon(state, side, mon, log)
   } else if (mon.hp < hpBeforeInterrupt) {
     noteThreshold(mon, hpBeforeInterrupt, mon.hp, side, log, rng)
   }
@@ -789,12 +960,65 @@ function runMove(
   }
   if (!fromExtra && !releasing) log.step(`${mon.name} 使出了${move.name}！`, 'neutral')
 
-  const aim = chooseAim(state, move, mon, rng, log, aimPreset)
-  const targetSide = aim === 'self' ? side : foeSide
-  const target = activeMon(state[targetSide])
-  let struck = false
+  if (move.effects.some((effect) => effect.kind === 'fakeOut') && !mon.justEntered) {
+    mon.protectStreak = 0
+    log.step('但是失败了！', 'neutral')
+    applyHuilan(mon, move, side, log)
+    if (!fromExtra) tryExtraMove(state, side, index, rng, log, actorSlot)
+    return
+  }
 
-  if (target.burrowed && target !== mon && aim === 'foe') {
+  if (runUtilityMove(state, mon, move, side, actorSlot, rng, log)) {
+    applyHuilan(mon, move, side, log)
+    if (!fromExtra) tryExtraMove(state, side, index, rng, log, actorSlot)
+    return
+  }
+
+  mon.protectStreak = 0
+  let aims: Aim[]
+  if (aimPreset === 'self') {
+    aims = [{ side, slot: actorSlot, mon }]
+  } else if (move.target === 'foe' || move.target === 'self') {
+    const aim = chooseAim(state, move, mon, rng, log, aimPreset)
+    if (aim === 'self') aims = [{ side, slot: actorSlot, mon }]
+    else {
+      const resolved = resolveAims(state, side, actorSlot, { ...move, target: 'foe' }, chosen)
+      if (resolved.failed || resolved.aims.length === 0) {
+        log.step(resolved.failed ?? '但是失败了！', 'neutral')
+        applyHuilan(mon, move, side, log)
+        if (!fromExtra) tryExtraMove(state, side, index, rng, log, actorSlot)
+        return
+      }
+      aims = resolved.aims
+    }
+  } else {
+    const resolved = resolveAims(state, side, actorSlot, move, chosen)
+    if (resolved.failed || resolved.aims.length === 0) {
+      log.step(resolved.failed ?? '但是失败了！', 'neutral')
+      applyHuilan(mon, move, side, log)
+      if (!fromExtra) tryExtraMove(state, side, index, rng, log, actorSlot)
+      return
+    }
+    aims = resolved.aims
+  }
+
+  const hittable = aims.filter((aim) => !blockedByGuard(state, move, mon, side, aim))
+  const spread = isSpread(move) && hittable.length >= 2
+  let struck = false
+  let lastTarget = aims[0]?.mon ?? mon
+  let lastSide: SideId = aims[0]?.side ?? foeSide
+
+  for (const aim of aims) {
+    lastTarget = aim.mon
+    lastSide = aim.side
+    const targetSide = aim.side
+    const target = aim.mon
+    if (blockedByGuard(state, move, mon, side, aim)) {
+      log.step(`${target.name} 守住了攻击！`, 'miss', { hintSide: targetSide })
+      continue
+    }
+
+  if (target.burrowed && target !== mon && aim.side !== side) {
     log.step(`${target.name} 钻在地下，没有打中！`, 'miss', { hintSide: targetSide })
   } else if (move.category === 'status' && move.power === 0 && !move.effects.some((effect) => effect.kind === 'fixedDamage')) {
     struck = runStatusMove(state, mon, target, move, side, targetSide, rng, log)
@@ -839,7 +1063,7 @@ function runMove(
         const defenseStat = category === 'physical' ? 'def' : 'spd'
         amount = computeDamage({
           level: mon.level,
-          power: relicPowerBonus(state.relics, move.power),
+          power: boostedPower(state, mon, move),
           attack: category === 'physical' ? mon.stats.atk : mon.stats.spa,
           defense: category === 'physical' ? target.stats.def : target.stats.spd,
           attackStage: stageOf(mon, category === 'physical' ? 'atk' : 'spa'),
@@ -883,6 +1107,9 @@ function runMove(
       if (move.category === 'special' && target.abilityId === 'sandarmor' && amount > 0) {
         amount = Math.max(1, Math.floor((amount * 80) / 100))
       }
+      if (spread && amount > 0) amount = Math.max(1, pokeRoundDiv(amount, 3, 4))
+      const screen = screenFactor(state, targetSide, move.category)
+      if (screen && amount > 0) amount = Math.max(1, pokeRoundDiv(amount, screen.num, screen.den))
       const hpBeforeHit = target.hp
       const incoming = applyIncoming(state, targetSide, target, amount, true)
       const dealt = incoming.dealt
@@ -897,7 +1124,7 @@ function runMove(
       announceIncoming(target, targetSide, hpBeforeHit, incoming, log, rng)
       if (dealt > 0) noteSpringHit(target, targetSide, log)
       if (dealt > 0 && target !== mon) noteGodforce(target, mon, targetSide, log)
-      if (target.hp <= 0) faint(state, targetSide, log)
+      if (target.hp <= 0) faintMon(state, targetSide, target, log)
       else if (dealt > 0 && target !== mon) {
         reflectHit(state, target, targetSide, mon, side, dealt, log, rng)
         if (mon.fainted) break
@@ -958,7 +1185,7 @@ function runMove(
     const dealt = recoilHit.dealt
     log.step(`${mon.name} 受到了反作用力造成的伤害！`, 'hit', { hintSide: side, delta: -dealt })
     announceIncoming(mon, side, hpBeforeRecoil, recoilHit, log, rng)
-    if (mon.hp <= 0) faint(state, side, log)
+    if (mon.hp <= 0) faintMon(state, side, mon, log)
   }
 
   const primary = move.category === 'status'
@@ -976,20 +1203,23 @@ function runMove(
         applyEffect(state, effect, mon, target, move, side, targetSide, rng, log, primary)
       }
       if (effect.kind === 'heal') {
-        const healTarget = move.target === 'self' ? target : mon
-        const healSide = move.target === 'self' ? targetSide : side
+        const healTarget = move.target === 'self' || move.target === 'ally' ? target : mon
+        const healSide = move.target === 'self' || move.target === 'ally' ? targetSide : side
         applyHeal(healTarget, effect.fraction, healSide, log)
       }
     }
   }
   }
   }
-  applyBoostFromFoe(state, side, move, targetSide, log)
-  if (struck && mon.abilityId === 'mire' && target !== mon && !target.fainted) {
-    if (rollChance(30, rng)) shiftStage(target, 'spe', -1, targetSide, log, null)
+    applyBoostFromFoe(state, side, move, targetSide, log, mon, target)
+    if (struck && mon.abilityId === 'mire' && target !== mon && !target.fainted) {
+      if (rollChance(30, rng)) shiftStage(target, 'spe', -1, targetSide, log, null)
+    }
   }
+  void lastTarget
+  void lastSide
   applyHuilan(mon, move, side, log)
-  if (!fromExtra) tryExtraMove(state, side, index, rng, log)
+  if (!fromExtra) tryExtraMove(state, side, index, rng, log, actorSlot)
 }
 
 /** 使出招式之后。打空也算。睡眠、畏缩这类没使出的情况在更前面就返回了。 */
@@ -1019,19 +1249,21 @@ function applyBoostFromFoe(
   move: MoveData,
   targetSide: SideId,
   log: Log,
+  user = activeMon(state[userSide]),
+  target = activeMon(state[targetSide]),
 ) {
   if (move.category === 'status') return
-  const user = activeMon(state[userSide])
-  const target = activeMon(state[targetSide])
   const userRule = boostFromFoeBoostRule(user)
-  if (userRule && !user.fainted && (!userRule.requireFoeBoost || foeHasBoost(activeMon(state[opposite(userSide)])))) {
+  const opposingBoost = livingSlots(state[opposite(userSide)]).some((entry) => foeHasBoost(entry.mon))
+  if (userRule && !user.fainted && (!userRule.requireFoeBoost || opposingBoost)) {
     const stat = move.category === 'physical' ? userRule.selfPhysical : userRule.selfSpecial
     log.step(`${user.name}的${userRule.name}！`, 'status', { hintSide: userSide })
     shiftStage(user, stat, userRule.stages, userSide, log, null)
   }
   if (target === user || target.fainted) return
   const guard = boostFromFoeBoostRule(target)
-  if (!guard || !guard.defend || !foeHasBoost(activeMon(state[opposite(targetSide)]))) return
+  const targetOpposingBoost = livingSlots(state[opposite(targetSide)]).some((entry) => foeHasBoost(entry.mon))
+  if (!guard || !guard.defend || !targetOpposingBoost) return
   const stat = move.category === 'physical' ? guard.foePhysical : guard.foeSpecial
   log.step(`${target.name}的${guard.name}！`, 'status', { hintSide: targetSide })
   shiftStage(target, stat, guard.stages, targetSide, log, null)
@@ -1062,13 +1294,13 @@ function reflectHit(
   }
   log.step(`${source.name} 受到了反射的 ${returned} 点伤害！`, 'hit', { hintSide: sourceSide, delta: -returned })
   announceIncoming(source, sourceSide, hpBeforeReflect, reflected, log, rng)
-  if (source.hp <= 0) faint(state, sourceSide, log)
+  if (source.hp <= 0) faintMon(state, sourceSide, source, log)
 }
 
-function tryExtraMove(state: BattleState, side: SideId, usedIndex: number, rng: Rng, log: Log) {
-  const mon = activeMon(state[side])
-  const foe = activeMon(state[opposite(side)])
-  if (mon.fainted || foe.fainted) return
+function tryExtraMove(state: BattleState, side: SideId, usedIndex: number, rng: Rng, log: Log, actorSlot = 0) {
+  const mon = actorAt(state, side, actorSlot)
+  const foe = livingSlots(state[opposite(side)])[0]?.mon
+  if (mon.fainted || !foe || foe.fainted) return
   const rule = extraMoveRule(mon)
   if (!rule) return
   const choices: number[] = []
@@ -1087,7 +1319,7 @@ function tryExtraMove(state: BattleState, side: SideId, usedIndex: number, rng: 
       'neutral',
     )
   }
-  runMove(state, side, index, rng, log, true, preset)
+  runMove(state, side, index, rng, log, true, preset, actorSlot)
 }
 
 function runStatusMove(
@@ -1110,17 +1342,18 @@ function runStatusMove(
   }
   const hasHeal = move.effects.some((effect) => effect.kind === 'heal')
   const hasOther = move.effects.some((effect) => effect.kind !== 'heal')
-  const healTarget = move.target === 'self' ? target : mon
+  const healTarget = move.target === 'self' || move.target === 'ally' ? target : mon
   if (hasHeal && !hasOther && healTarget.hp >= healTarget.maxHp) {
     log.step('但是失败了！', 'neutral')
     return false
   }
   for (const effect of move.effects) {
     if (effect.kind === 'heal') {
-      const healSide = move.target === 'self' ? targetSide : side
+      const healSide = move.target === 'self' || move.target === 'ally' ? targetSide : side
       applyHeal(healTarget, effect.fraction, healSide, log)
     } else if (effect.kind === 'clearStages') {
-      const subjects = effect.scope === 'both' ? [activeMon(state.player), activeMon(state.foe)] : [target]
+      const subjects =
+        effect.scope === 'both' ? [...fieldMons(state.player), ...fieldMons(state.foe)] : [target]
       for (const subject of subjects) resetVolatileStages(subject, log)
     } else if (effect.kind === 'cureStatus') {
       cureStatusAndConfusion(target, log)
@@ -1255,6 +1488,95 @@ function rememberPersistentConfusion(actor: BattleMon, target: BattleMon) {
   const source = persistDebuffSource(actor)
   if (!source) return
   ensureLock(target, source).confusion = true
+}
+
+function boostedPower(state: BattleState, mon: BattleMon, move: MoveData): number {
+  const base = relicPowerBonus(state.relics, move.power)
+  if (mon.helpingHand && move.category !== 'status' && base > 0) return Math.max(1, pokeRoundDiv(base, 3, 2))
+  return base
+}
+
+function blockedByGuard(state: BattleState, move: MoveData, actor: BattleMon, actorSide: SideId, aim: Aim): boolean {
+  if (aim.mon === actor) return false
+  if (aim.side === actorSide && move.target !== 'allOthers') return false
+  if (aim.mon.protect && (move.category !== 'status' || move.target === 'foe' || isSpread(move))) return true
+  if (isSpread(move) && move.category !== 'status' && state[aim.side].wideGuard) return true
+  return false
+}
+
+function runUtilityMove(
+  state: BattleState,
+  mon: BattleMon,
+  move: MoveData,
+  side: SideId,
+  actorSlot: number,
+  rng: Rng,
+  log: Log,
+): boolean {
+  const field = state.field ?? emptyField()
+  state.field = field
+  if (move.effects.some((effect) => effect.kind === 'protect')) {
+    const streak = mon.protectStreak ?? 0
+    const ok = streak <= 0 || rng.chance(1, 2 ** streak)
+    if (!ok) {
+      mon.protectStreak = 0
+      log.step('但是失败了！', 'neutral')
+      return true
+    }
+    mon.protect = true
+    mon.protectStreak = streak + 1
+    log.step(`${mon.name} 摆出了守住的架势！`, 'status', { hintSide: side })
+    return true
+  }
+  if (move.effects.some((effect) => effect.kind === 'wideGuard')) {
+    state[side].wideGuard = true
+    log.step(`${side === 'player' ? '我方' : '对手'}张开了广域防守！`, 'status', { hintSide: side })
+    return true
+  }
+  if (move.effects.some((effect) => effect.kind === 'helpingHand')) {
+    const ally = livingSlots(state[side]).find((entry) => entry.slot !== actorSlot)
+    if (!ally) {
+      log.step('没有可以指定的队友！', 'neutral')
+      return true
+    }
+    ally.mon.helpingHand = true
+    log.step(`${mon.name} 帮助了 ${ally.mon.name}！`, 'status', { hintSide: side })
+    return true
+  }
+  if (move.effects.some((effect) => effect.kind === 'followMe')) {
+    mon.followMe = true
+    log.step(`${mon.name} 吸引了对手的注意！`, 'status', { hintSide: side })
+    return true
+  }
+  if (move.effects.some((effect) => effect.kind === 'tailwind')) {
+    if (side === 'player') field.tailwindPlayer = 4
+    else field.tailwindFoe = 4
+    log.step(`${side === 'player' ? '我方' : '对手'}刮起了顺风！`, 'status', { hintSide: side })
+    return true
+  }
+  if (move.effects.some((effect) => effect.kind === 'trickRoom')) {
+    if (field.trickRoom > 0) {
+      field.trickRoom = 0
+      log.step('戏法空间解除了！', 'status')
+    } else {
+      field.trickRoom = 5
+      log.step('戏法空间扭曲了！速度慢的灵兽会先行动。', 'status')
+    }
+    return true
+  }
+  if (move.effects.some((effect) => effect.kind === 'reflect')) {
+    if (side === 'player') field.reflectPlayer = 5
+    else field.reflectFoe = 5
+    log.step(`${side === 'player' ? '我方' : '对手'}竖起了反射壁！`, 'status', { hintSide: side })
+    return true
+  }
+  if (move.effects.some((effect) => effect.kind === 'lightScreen')) {
+    if (side === 'player') field.lightScreenPlayer = 5
+    else field.lightScreenFoe = 5
+    log.step(`${side === 'player' ? '我方' : '对手'}展开了光墙！`, 'status', { hintSide: side })
+    return true
+  }
+  return false
 }
 
 function accuracyHits(move: MoveData, actor: BattleMon, target: BattleMon, rng: Rng): boolean {

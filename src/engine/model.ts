@@ -1,6 +1,7 @@
 import type { MajorStatus, StageStat } from '../../data/moves.ts'
 
 export type SideId = 'player' | 'foe'
+export type BattleFormat = 'singles' | 'doubles'
 
 export interface Stages {
   atk: number
@@ -81,6 +82,16 @@ export interface BattleMon {
    * 换场、黑雾只清 stages，不动这里。正面强化加在 stages 上，可以抵消锁定的下降。
    */
   debuffLock: DebuffLock | null
+  /** 守住：本回合挡住对手的攻击和干扰。 */
+  protect?: boolean
+  /** 连续使用守住的次数。换招或失败后清零。 */
+  protectStreak?: number
+  /** 帮助：本回合攻击招式威力 ×1.5。 */
+  helpingHand?: boolean
+  /** 看我嘛：本回合吸引对手的单体招式。 */
+  followMe?: boolean
+  /** 上场后的第一回合。击掌奇袭只在这时有效。 */
+  justEntered?: boolean
 }
 
 export interface DebuffLock {
@@ -93,11 +104,29 @@ export interface DebuffLock {
 
 export interface Side {
   party: BattleMon[]
+  /** 单打的出场编号。双打时等于左位，方便旧代码读取。 */
   active: number
+  /**
+   * 场上站位对应的队伍编号。单打长度为 1。
+   * 双打为 [左位, 右位]，空位是 -1。
+   */
+  slots?: number[]
+  /** 广域防守：本回合免疫群体攻击。 */
+  wideGuard?: boolean
 }
 
 export type Phase = 'battle' | 'playerMustSwitch' | 'ended'
 export type Winner = 'player' | 'foe' | 'draw'
+
+export interface FieldClocks {
+  trickRoom: number
+  tailwindPlayer: number
+  tailwindFoe: number
+  reflectPlayer: number
+  reflectFoe: number
+  lightScreenPlayer: number
+  lightScreenFoe: number
+}
 
 export interface BattleState {
   player: Side
@@ -113,12 +142,22 @@ export interface BattleState {
   relicGuardUsed?: boolean
   /** 先发这一仗已经用过。 */
   firstStrikeUsed?: boolean
+  /** 缺省或 singles 是单打。旧对局没有这个字段。 */
+  format?: BattleFormat
+  field?: FieldClocks
+  /** 双打里还要补位的己方站位。 */
+  switchSlots?: number[]
+}
+
+export interface MoveTargetPick {
+  side: SideId
+  slot: number
 }
 
 export type Action =
-  | { kind: 'move'; index: number }
-  | { kind: 'switch'; index: number }
-  | { kind: 'item'; itemId: string; target: number }
+  | { kind: 'move'; index: number; slot?: number; target?: MoveTargetPick }
+  | { kind: 'switch'; index: number; slot?: number }
+  | { kind: 'item'; itemId: string; target: number; slot?: number }
 
 export type FrameHint = 'neutral' | 'hit' | 'heal' | 'faint' | 'switch' | 'status' | 'miss'
 
@@ -141,10 +180,96 @@ export function zeroStages(): Stages {
   return { atk: 0, def: 0, spa: 0, spd: 0, spe: 0, acc: 0, eva: 0 }
 }
 
+export function emptyField(): FieldClocks {
+  return {
+    trickRoom: 0,
+    tailwindPlayer: 0,
+    tailwindFoe: 0,
+    reflectPlayer: 0,
+    reflectFoe: 0,
+    lightScreenPlayer: 0,
+    lightScreenFoe: 0,
+  }
+}
+
+export function formatOf(state: { format?: BattleFormat }): BattleFormat {
+  return state.format === 'doubles' ? 'doubles' : 'singles'
+}
+
+export function slotCount(state: { format?: BattleFormat }): number {
+  return formatOf(state) === 'doubles' ? 2 : 1
+}
+
+export function slotsOf(side: Side): number[] {
+  if (side.slots && side.slots.length > 0) return side.slots
+  return [side.active]
+}
+
+export function ensureSlots(side: Side, count: number): number[] {
+  if (!side.slots || side.slots.length !== count) {
+    const next = Array.from({ length: count }, (_, slot) => (slot === 0 ? side.active : -1))
+    side.slots = next
+  }
+  side.active = side.slots[0] ?? side.active
+  return side.slots
+}
+
+export function partyIndexAt(side: Side, slot: number): number {
+  return slotsOf(side)[slot] ?? -1
+}
+
+export function monAt(side: Side, slot: number): BattleMon | null {
+  const index = partyIndexAt(side, slot)
+  if (index < 0) return null
+  return side.party[index] ?? null
+}
+
+export function livingSlots(side: Side): { slot: number; index: number; mon: BattleMon }[] {
+  return slotsOf(side).flatMap((index, slot) => {
+    const mon = index >= 0 ? side.party[index] : undefined
+    if (!mon || mon.fainted || mon.hp <= 0) return []
+    return [{ slot, index, mon }]
+  })
+}
+
+export function fieldMons(side: Side): BattleMon[] {
+  return slotsOf(side).flatMap((index) => {
+    const mon = index >= 0 ? side.party[index] : undefined
+    return mon ? [mon] : []
+  })
+}
+
+export function isOnField(side: Side, mon: BattleMon): boolean {
+  return slotsOf(side).some((index) => index >= 0 && side.party[index] === mon)
+}
+
+export function slotOfMon(side: Side, mon: BattleMon): number {
+  return slotsOf(side).findIndex((index) => index >= 0 && side.party[index] === mon)
+}
+
+export function syncActive(side: Side) {
+  const slots = slotsOf(side)
+  const living = slots.find((index) => index >= 0 && side.party[index] && !side.party[index]?.fainted)
+  side.active = living ?? slots.find((index) => index >= 0) ?? side.active
+  if (side.slots) side.slots[0] = side.slots[0] ?? side.active
+}
+
 export function activeMon(side: Side): BattleMon {
-  const mon = side.party[side.active]
-  if (!mon) throw new Error('场上没有灵兽')
-  return mon
+  for (const { mon } of livingSlots(side)) return mon
+  const fallback = fieldMons(side)[0] ?? side.party[side.active]
+  if (!fallback) throw new Error('场上没有灵兽')
+  return fallback
+}
+
+export function fillOpeningSlots(side: Side, format: BattleFormat) {
+  const want = format === 'doubles' ? Math.min(2, side.party.filter((mon) => !mon.fainted).length) : 1
+  const slots: number[] = []
+  for (let index = 0; index < side.party.length && slots.length < want; index += 1) {
+    if (!side.party[index]?.fainted) slots.push(index)
+  }
+  while (slots.length < (format === 'doubles' ? 2 : 1)) slots.push(-1)
+  side.slots = slots
+  side.active = slots.find((index) => index >= 0) ?? 0
 }
 
 const stageKeys: StageStat[] = ['atk', 'def', 'spa', 'spd', 'spe', 'acc', 'eva']

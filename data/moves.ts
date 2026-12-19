@@ -16,7 +16,13 @@
  *             换场永远比任何招式更早，不受这个数字影响。
  * critStage   额外要害等级，缺省 0。高要害填 1。
  *             第五世代概率：0 级 1/16，1 级 1/8，2 级 1/2，3 级及以上必中。
- * target      "foe" 打对手；"self" 强化或治疗自己。
+ * target      "foe" 打对手单体；双打时若对面有两只，需要选择目标。
+ *             "allFoes" 敌方全体。命中 2 个以上目标时伤害 ×0.75。
+ *             "allOthers" 场上除自己外全部单位，包括队友。同样的群体修正。
+ *             "ally" 仅己方队友。单打或没有队友时失败。
+ *             "self" 强化或治疗自己。
+ *             "allySide" 己方场地。
+ *             "field" 全场。
  * effects     效果列表，按顺序结算。见下方「效果种类」。
  *
  * ──── 效果种类（可叠加，纯数据，不用改引擎）────
@@ -69,7 +75,7 @@
 import { poolMoves } from './pool-moves.ts'
 
 export type MoveCategory = 'physical' | 'special' | 'status'
-export type MoveTarget = 'foe' | 'self'
+export type MoveTarget = 'foe' | 'self' | 'allFoes' | 'allOthers' | 'ally' | 'allySide' | 'field'
 export type MajorStatus = 'burn' | 'paralysis' | 'poison' | 'toxic' | 'sleep' | 'freeze'
 export type StageStat = 'atk' | 'def' | 'spa' | 'spd' | 'spe' | 'acc' | 'eva'
 
@@ -86,6 +92,15 @@ export type MoveEffect =
   | { kind: 'clearStages'; scope: 'target' | 'both' }
   | { kind: 'cureStatus' }
   | { kind: 'burrow' }
+  | { kind: 'protect' }
+  | { kind: 'wideGuard' }
+  | { kind: 'helpingHand' }
+  | { kind: 'followMe' }
+  | { kind: 'tailwind' }
+  | { kind: 'trickRoom' }
+  | { kind: 'reflect' }
+  | { kind: 'lightScreen' }
+  | { kind: 'fakeOut' }
 
 export interface MoveData {
   id: string
@@ -198,14 +213,14 @@ export const moves: MoveData[] = [
   {
     id: 'rockslide',
     name: '岩崩',
-    description: '落石砸下。有时让对手畏缩。',
+    description: '落石砸向对手全体。有时让对手畏缩。双打命中多个目标时伤害降低。',
     type: 'stone',
     category: 'physical',
     power: 75,
     accuracy: 90,
     pp: 10,
     priority: 0,
-    target: 'foe',
+    target: 'allFoes',
     effects: [{ kind: 'flinch', chance: 30 }],
   },
   {

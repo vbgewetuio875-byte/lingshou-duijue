@@ -48,7 +48,8 @@ export function SkillFx({
 
 function MoveBurst({ move, actor }: { move: MoveData; actor: SideId }) {
   const fx = fxFor(move.type, move.fx)
-  const aim = move.target === 'self' ? actor : actor === 'player' ? 'foe' : 'player'
+  const selfAim = move.target === 'self' || move.target === 'ally' || move.target === 'allySide' || move.target === 'field'
+  const aim = selfAim ? actor : actor === 'player' ? 'foe' : 'player'
   if (move.category === 'status') {
     return <div className={`aura ${aim} fx-${fx}`} />
   }

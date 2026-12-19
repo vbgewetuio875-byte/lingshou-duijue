@@ -3,7 +3,8 @@ import { applyAbilityStat } from './ability.ts'
 import { stageOf } from './model.ts'
 import { effectivenessOf } from './effectiveness.ts'
 import { computeDamage, critDenominator } from './damage.ts'
-import { activeMon, type BattleMon, type BattleState, type Action } from './model.ts'
+import { activeMon, livingSlots, monAt, type BattleMon, type BattleState, type Action } from './model.ts'
+import { benchIndices } from './targets.ts'
 import type { Rng } from './rng.ts'
 
 /**
@@ -14,26 +15,33 @@ import type { Rng } from './rng.ts'
  * 75% 的时候在接近最高分的招式里按分数加权随机，25% 的时候在所有还能用的招式里均匀随机。
  * 不主动换场，只会在自己倒下后换上一只克制更好的。
  */
-export function chooseAiAction(state: BattleState, rng: Rng): Action {
-  const user = activeMon(state.foe)
-  const target = activeMon(state.player)
+export function chooseAiActions(state: BattleState, rng: Rng): Action[] {
+  const slots = livingSlots(state.foe)
+  if (slots.length === 0) return [{ kind: 'move', index: 0, slot: 0 }]
+  return slots.map((entry) => chooseAiAction(state, rng, entry.slot))
+}
+
+export function chooseAiAction(state: BattleState, rng: Rng, slot = 0): Action {
+  const user = monAt(state.foe, slot) ?? activeMon(state.foe)
+  const foes = livingSlots(state.player)
+  const target = foes[0]?.mon ?? activeMon(state.player)
   const usable = user.moves
     .map((slot, index) => ({ slot, index, move: moveById(slot.id) }))
     .filter((entry): entry is { slot: typeof entry.slot; index: number; move: MoveData } => {
       return entry.slot.pp > 0 && entry.move !== undefined
     })
 
-  if (usable.length === 0) return { kind: 'move', index: -1 }
+  if (usable.length === 0) return slot === 0 && (state.format ?? 'singles') !== 'doubles' ? { kind: 'move', index: -1 } : { kind: 'move', index: -1, slot }
 
   const scored = usable.map((entry) => ({
     index: entry.index,
-    score: scoreMove(user, target, entry.move),
+    score: Math.max(...(foes.length > 0 ? foes.map((foe) => scoreMove(user, foe.mon, entry.move)) : [scoreMove(user, target, entry.move)])),
   }))
   const positive = scored.filter((entry) => entry.score > 0)
   const pool = positive.length > 0 ? positive : scored
 
   if (pool.length > 1 && rng.next() < 0.25) {
-    return { kind: 'move', index: rng.pick(pool).index }
+    return withTarget(state, user, rng.pick(pool).index, slot)
   }
 
   const best = Math.max(...pool.map((entry) => entry.score))
@@ -43,18 +51,37 @@ export function chooseAiAction(state: BattleState, rng: Rng): Action {
   let roll = rng.next() * total
   for (const entry of pickFrom) {
     roll -= Math.max(entry.score, 0.01)
-    if (roll <= 0) return { kind: 'move', index: entry.index }
+    if (roll <= 0) return withTarget(state, user, entry.index, slot)
   }
-  return { kind: 'move', index: pickFrom[pickFrom.length - 1]!.index }
+  return withTarget(state, user, pickFrom[pickFrom.length - 1]!.index, slot)
+}
+
+function withTarget(state: BattleState, user: BattleMon, index: number, slot: number): Action {
+  const move = moveById(user.moves[index]?.id ?? '')
+  const foes = livingSlots(state.player)
+  if (!move || move.target !== 'foe' || foes.length <= 1) {
+    return slot === 0 && (state.format ?? 'singles') !== 'doubles' ? { kind: 'move', index } : { kind: 'move', index, slot }
+  }
+  let best = foes[0]
+  let bestScore = -1
+  for (const foe of foes) {
+    const score = scoreMove(user, foe.mon, move)
+    if (score > bestScore) {
+      bestScore = score
+      best = foe
+    }
+  }
+  return { kind: 'move', index, slot, target: { side: 'player', slot: best?.slot ?? 0 } }
 }
 
 export function chooseAiReplacement(state: BattleState, rng: Rng): number {
   const target = activeMon(state.player)
-  const options = state.foe.party
+  const bench = benchIndices(state.foe)
+  const pool = state.foe.party
     .map((mon, index) => ({ mon, index }))
-    .filter((entry) => !entry.mon.fainted)
-  if (options.length === 0) return state.foe.active
-  const ranked = options.map((entry) => ({
+    .filter((entry) => !entry.mon.fainted && bench.includes(entry.index))
+  if (pool.length === 0) return state.foe.active
+  const ranked = pool.map((entry) => ({
     index: entry.index,
     score: bestMoveScore(entry.mon, target),
   }))
@@ -64,7 +91,9 @@ export function chooseAiReplacement(state: BattleState, rng: Rng): number {
 }
 
 export function scoreMove(user: BattleMon, target: BattleMon, move: MoveData): number {
-  if (move.target === 'self') return scoreSelf(user, move)
+  if (move.target === 'self' || move.target === 'ally' || move.target === 'allySide' || move.target === 'field') {
+    return scoreSelf(user, move)
+  }
 
   const eff = move.typeless ? { num: 1, value: 1 } : effectivenessOf(move.type, target.types)
   if (eff.num === 0) return 0

@@ -167,22 +167,36 @@ function pickIds(rng: Rng, count: number): string[] {
   return ids
 }
 
-function makeNode(stage: number, kind: RouteNode['kind'], rng: Rng, index: number): RouteNode {
+export function livingRunCount(party: readonly RunMon[]): number {
+  return party.filter((mon) => mon.hp > 0).length
+}
+
+export function rollBattleFormat(rng: Rng, livingAllies: number, divine = false): 'singles' | 'doubles' {
+  if (divine) return 'singles'
+  const chance = livingAllies >= 2 ? runRules.doublesChance : runRules.doublesChanceSolo
+  return rng.next() < chance ? 'doubles' : 'singles'
+}
+
+function makeNode(stage: number, kind: RouteNode['kind'], rng: Rng, index: number, livingAllies = 1): RouteNode {
   const foeLevel = foeLevelFor(stage, kind)
-  const foeIds = kind === 'shop' || kind === 'rest' || kind === 'event' ? [] : pickIds(rng, teamSizeFor(stage, kind))
+  const battle = kind === 'battle' || kind === 'elite' || kind === 'boss'
+  const format = battle ? rollBattleFormat(rng, livingAllies, false) : undefined
+  let count = battle ? teamSizeFor(stage, kind) : 0
+  if (format === 'doubles') count = Math.max(2, count)
+  const foeIds = battle ? pickIds(rng, count) : []
   const names = foeIds.map((id) => speciesById(id)?.name ?? id).join('、')
   let detail = '不知道会碰上什么'
   if (kind === 'shop') detail = '花钱补给。卖完的不会补货。'
   else if (kind === 'rest') detail = '回复全部体力，治好异常，倒下的也会起来。'
   else detail = `Lv.${foeLevel} · ${names}`
-  return { id: `s${stage}-${index}-${kind}`, kind, title: titles[kind], detail, foeIds, foeLevel }
+  return { id: `s${stage}-${index}-${kind}`, kind, title: titles[kind], detail, foeIds, foeLevel, ...(format ? { format } : {}) }
 }
 
 export function generateChoices(run: RunState): RunState {
   const { rng, cursor } = openRng(run)
   const stage = run.stage
   if (stage % runRules.bossEvery === 0) {
-    return { ...run, cursor: cursor(), choices: [makeNode(stage, 'boss', rng, 0)], phase: 'route' }
+    return { ...run, cursor: cursor(), choices: [makeNode(stage, 'boss', rng, 0, livingRunCount(run.party))], phase: 'route' }
   }
   const kinds: RouteNode['kind'][] = ['battle']
   const extras: RouteNode['kind'][] = ['elite', 'shop', 'rest', 'event']
@@ -192,7 +206,8 @@ export function generateChoices(run: RunState): RunState {
     const kind = bag.splice(rng.int(0, bag.length - 1), 1)[0]
     if (kind) kinds.push(kind)
   }
-  const choices = kinds.map((kind, index) => makeNode(stage, kind, rng, index))
+  const livingAllies = livingRunCount(run.party)
+  const choices = kinds.map((kind, index) => makeNode(stage, kind, rng, index, livingAllies))
   return {
     ...run,
     cursor: cursor(),
@@ -264,17 +279,16 @@ export function createRunBattle(run: RunState): TurnResult {
   const node = run.node
   if (!node) throw new Error('这一关没有对手')
   const boosts = boostMap(run.relics)
+  const format = node.divine ? 'singles' : node.format === 'doubles' ? 'doubles' : 'singles'
   const player: Side = {
     party: run.party.map((mon) => toBattleMon(mon, boosts)),
     active: Math.max(0, run.party.findIndex((mon) => mon.hp > 0)),
   }
-  const lead = player.party[player.active]
-  if (lead) lead.appeared = true
   const foe: Side = {
     party: node.foeIds.map((id) => foeMon(id, node.foeLevel, node.divine ? 1.2 : 1)),
     active: 0,
   }
-  return openFromSides(player, foe, (run.cursor ^ run.stage ^ run.seed) >>> 0 || 1, run.relics)
+  return openFromSides(player, foe, (run.cursor ^ run.stage ^ run.seed) >>> 0 || 1, run.relics, format)
 }
 
 function toBattleMon(mon: RunMon, boosts: ReturnType<typeof boostMap>): BattleMon {
@@ -732,6 +746,7 @@ export function chooseEvent(
       title: '神之试炼',
       detail: `Lv.${level} · ${speciesById(speciesId)?.name ?? speciesId}`,
       foeIds: [speciesId],
+      format: 'singles',
       foeLevel: level,
       divine: true,
     }

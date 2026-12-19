@@ -173,8 +173,8 @@ export function validateData(): string[] {
     if (move.fx !== undefined && !(fxIds as readonly string[]).includes(move.fx)) {
       errors.push(`技能 ${move.name} 的特效「${move.fx}」不在 data/fx.ts 里。`)
     }
-    if (move.target !== 'foe' && move.target !== 'self') {
-      errors.push(`技能 ${move.name} 的 target 必须是 foe 或 self。`)
+    if (!['foe', 'self', 'allFoes', 'allOthers', 'ally', 'allySide', 'field'].includes(move.target)) {
+      errors.push(`技能 ${move.name} 的 target 不合法。`)
     }
     if (move.category === 'status' && move.power !== 0) {
       errors.push(`变化招式 ${move.name} 的威力应填 0。`)
@@ -185,8 +185,11 @@ export function validateData(): string[] {
     if (move.category !== 'status' && move.power === 0 && !fixed) {
       errors.push(`技能 ${move.name} 没有威力。攻击招式要写 power，或改成变化招式。`)
     }
-    if (move.target === 'self' && move.effects.some((effect) => effect.kind === 'stat' && effect.target === 'foe')) {
-      errors.push(`技能 ${move.name} 目标是自己，却写了打对手的能力变化。`)
+    if (
+      (move.target === 'self' || move.target === 'ally' || move.target === 'allySide' || move.target === 'field') &&
+      move.effects.some((effect) => effect.kind === 'stat' && effect.target === 'foe')
+    ) {
+      errors.push(`技能 ${move.name} 目标不是对手，却写了打对手的能力变化。`)
     }
     for (const effect of move.effects) errors.push(...checkEffect(move.name, effect))
     if (move.exclusive && !species.some((pet) => pet.id === move.exclusive)) {
@@ -327,7 +330,21 @@ function checkEffect(name: string, effect: MoveEffect): string[] {
     if (effect.scope !== 'target' && effect.scope !== 'both') return [`${name} 的清除范围不合法。`]
     return []
   }
-  if (effect.kind === 'cureStatus' || effect.kind === 'burrow') return []
+  if (
+    effect.kind === 'cureStatus' ||
+    effect.kind === 'burrow' ||
+    effect.kind === 'protect' ||
+    effect.kind === 'wideGuard' ||
+    effect.kind === 'helpingHand' ||
+    effect.kind === 'followMe' ||
+    effect.kind === 'tailwind' ||
+    effect.kind === 'trickRoom' ||
+    effect.kind === 'reflect' ||
+    effect.kind === 'lightScreen' ||
+    effect.kind === 'fakeOut'
+  ) {
+    return []
+  }
   return [`${name} 有无法识别的效果。`]
 }
 

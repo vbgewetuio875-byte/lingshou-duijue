@@ -21,6 +21,11 @@ export function moveEffectLines(move: MoveData): string[] {
   if ((move.critStage ?? 0) > 0) lines.push('更容易打中要害。')
   if (move.critAfterTarget) lines.push('若在对手本回合已经行动之后使出，必定击中要害。')
   if (move.target === 'self') lines.push('以自己为目标。')
+  if (move.target === 'allFoes') lines.push('攻击对手全体。命中多个目标时伤害降低。')
+  if (move.target === 'allOthers') lines.push('攻击场上除自己外的全部单位，包括队友。命中多个目标时伤害降低。')
+  if (move.target === 'ally') lines.push('以己方队友为目标。')
+  if (move.target === 'allySide') lines.push('作用于己方场地。')
+  if (move.target === 'field') lines.push('作用于全场。')
   for (const effect of move.effects) lines.push(effectLine(effect))
   return lines
 }
@@ -63,6 +68,24 @@ function effectLine(effect: MoveEffect): string {
       return '治愈异常和混乱。'
     case 'burrow':
       return '第一回合钻入地下，第二回合攻击。地下时对手的招式打不中。'
+    case 'protect':
+      return '本回合挡住对手的攻击和干扰。连续使用成功率依次减半。'
+    case 'wideGuard':
+      return '本回合己方全体免疫群体攻击。'
+    case 'helpingHand':
+      return '本回合队友的攻击招式威力变为 1.5 倍。'
+    case 'followMe':
+      return '本回合吸引对手的单体招式。'
+    case 'tailwind':
+      return '4 回合内己方全体速度翻倍。'
+    case 'trickRoom':
+      return '5 回合内速度慢的先行动。再次使用则解除。'
+    case 'reflect':
+      return '5 回合内己方受到的物理伤害降低。'
+    case 'lightScreen':
+      return '5 回合内己方受到的特殊伤害降低。'
+    case 'fakeOut':
+      return '仅上场第一回合有效，否则失败。'
   }
 }
 

@@ -29,6 +29,13 @@ export const runRules = {
   elitePairFrom: 4,
   eliteTripleFrom: 8,
   recruitChance: { battle: 0.35, elite: 0.5, boss: 0.7 },
+  /**
+   * 闯关战斗进入双打的概率。
+   * 玩家存活灵兽 ≥ 2 时用 doublesChance；只有 1 只时用 doublesChanceSolo（默认 0，避免 1 级单宠被双打压垮）。
+   * 神品试炼始终单打。
+   */
+  doublesChance: 0.45,
+  doublesChanceSolo: 0,
   moneyBase: 30,
   moneyPerStage: 12,
   moneyElite: 2,

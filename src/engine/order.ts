@@ -8,6 +8,10 @@ export interface OrderItem {
   kind: 'move' | 'switch' | 'item'
   index: number
   itemId?: string
+  /** 双打站位。单打缺省 0。 */
+  slot?: number
+  targetSide?: 'player' | 'foe'
+  targetSlot?: number
   /** 招式先制度。换场不看这个值，换场整体先于招式。 */
   priority: number
   /** 大于 0 时排在一切普通先制之上。两边相同再比速度。 */
@@ -52,7 +56,7 @@ function compareActions(
 export function orderActions(
   items: readonly OrderItem[],
   rng: Rng,
-  options?: { coinFlipMoves?: boolean; moveFirstChance?: number },
+  options?: { coinFlipMoves?: boolean; moveFirstChance?: number; trickRoom?: boolean },
 ): OrderItem[] {
   const keyed = items.map((item) => ({
     item,
@@ -66,6 +70,20 @@ export function orderActions(
     const orderedMoves = flip < (options.moveFirstChance ?? 0.5) ? moves : [...moves].reverse()
     return [...switches, ...orderedMoves].map((entry) => entry.item)
   }
-  keyed.sort(compareActions)
+  const compare = options?.trickRoom ? compareTrickRoom : compareActions
+  keyed.sort(compare)
   return keyed.map((entry) => entry.item)
+}
+
+function compareTrickRoom(
+  a: { item: OrderItem; tie: number; switching: boolean },
+  b: { item: OrderItem; tie: number; switching: boolean },
+): number {
+  if (a.switching !== b.switching) return a.switching ? -1 : 1
+  const classA = a.item.priorityClass ?? 0
+  const classB = b.item.priorityClass ?? 0
+  if (classA !== classB) return classB - classA
+  if (a.item.priority !== b.item.priority) return b.item.priority - a.item.priority
+  if (a.item.speed !== b.item.speed) return a.item.speed - b.item.speed
+  return a.tie - b.tie
 }

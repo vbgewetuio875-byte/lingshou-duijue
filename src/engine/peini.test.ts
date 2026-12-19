@@ -104,8 +104,8 @@ describe('火之意志', () => {
       'ember',
       'snarl',
       'wildfire',
-      'crunch',
-      'darkpulse',
+      'heatwave',
+      'fakeout',
     ])
     expect(typePriorityBonus(holder('bite'), { type: 'dark', category: 'physical' })).toBe(1)
     expect(typePriorityBonus(holder('snarl'), { type: 'dark', category: 'special' })).toBe(1)

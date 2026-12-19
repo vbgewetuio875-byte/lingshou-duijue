@@ -19,6 +19,7 @@ export interface BattleSetup {
   level: number
   seed: number
   stages?: Record<string, number>
+  format?: 'singles' | 'doubles'
 }
 
 const statRows = [
@@ -39,6 +40,7 @@ export function TeamScreen({
 }) {
   const [level, setLevel] = useState(50)
   const [mode, setMode] = useState<'preset' | 'random'>('preset')
+  const [format, setFormat] = useState<'singles' | 'doubles'>('singles')
   const [party, setParty] = useState<string[]>(['fox', 'deer', 'bird'])
   const [chart, setChart] = useState(false)
   const [toast, setToast] = useState('')
@@ -66,8 +68,9 @@ export function TeamScreen({
       return
     }
     const seed = Math.floor(Math.random() * 0x7fffffff) + 1
-    const foeIds = mode === 'preset' ? [...presetFoeIds] : randomIds(party.length, seed)
-    onStart({ playerIds: party, foeIds, level, seed, stages: ownedAbilityStages() })
+    const foeCount = format === 'doubles' ? Math.max(2, party.length) : party.length
+    const foeIds = mode === 'preset' ? (format === 'doubles' ? [...presetFoeIds, 'fox'].slice(0, Math.max(2, presetFoeIds.length)) : [...presetFoeIds]) : randomIds(foeCount, seed)
+    onStart({ playerIds: party, foeIds, level, seed, stages: ownedAbilityStages(), format })
   }
 
   return (
@@ -104,6 +107,14 @@ export function TeamScreen({
             </button>
           ))}
         </div>
+        <div className="segmented" role="tablist" aria-label="赛制">
+          <button type="button" className={format === 'singles' ? 'on' : ''} onClick={() => setFormat('singles')}>
+            单打
+          </button>
+          <button type="button" className={format === 'doubles' ? 'on' : ''} onClick={() => setFormat('doubles')}>
+            双打
+          </button>
+        </div>
         <div className="segmented" role="tablist" aria-label="对手">
           <button type="button" className={mode === 'preset' ? 'on' : ''} onClick={() => setMode('preset')}>
             预设对手
@@ -116,7 +127,7 @@ export function TeamScreen({
           {mode === 'preset'
             ? `预设：${presetFoeIds.map((id) => speciesById(id)?.name ?? id).join('、')}。`
             : '随机抽取与我方相同数量的灵兽。'}
-          选择顺序就是出场顺序，第一只先上场。
+          {format === 'doubles' ? '双打时前两只分别站左位和右位。' : '选择顺序就是出场顺序，第一只先上场。'}
         </p>
       </div>
 

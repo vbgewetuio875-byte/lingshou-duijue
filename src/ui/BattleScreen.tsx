@@ -14,6 +14,9 @@ import { effectivenessOf } from '../engine/effectiveness.ts'
 import {
   activeMon,
   effectiveStages,
+  formatOf,
+  livingSlots,
+  monAt,
   stageEntries,
   type Action,
   type BattleMon,
@@ -22,6 +25,7 @@ import {
   type SideId,
   type TurnResult,
 } from '../engine/model.ts'
+import { needsTargetPick } from '../engine/targets.ts'
 import { categoryLabel, statShort, statusLabel } from '../engine/text.ts'
 import { MoveInfoSheet, useMovePress } from './MoveInfo.tsx'
 import type { BattleSetup } from './TeamScreen.tsx'
@@ -53,7 +57,7 @@ export function BattleScreen({
   const [opening] = useState(() => {
     if (campaign) return campaign.opening
     if (!setup) throw new Error('缺少对战')
-    return createBattle(setup.playerIds, setup.foeIds, setup.level, setup.seed, setup.stages)
+    return createBattle(setup.playerIds, setup.foeIds, setup.level, setup.seed, setup.stages, setup.format ?? 'singles')
   })
   const [committed, setCommitted] = useState<BattleState>(opening.state)
   const [queue, setQueue] = useState<Frame[]>(opening.frames)
@@ -64,6 +68,9 @@ export function BattleScreen({
   const [pendingItem, setPendingItem] = useState<string | null>(null)
   const [abilitySide, setAbilitySide] = useState<SideId | null>(null)
   const [surrenderOpen, setSurrenderOpen] = useState(false)
+  const [commandSlot, setCommandSlot] = useState(0)
+  const [queued, setQueued] = useState<Action[]>([])
+  const [pickMove, setPickMove] = useState<number | null>(null)
   const reduced = useReducedMotion()
 
   const atEnd = queue.length === 0 || cursor >= queue.length - 1
@@ -91,7 +98,10 @@ export function BattleScreen({
   const frame = queue[Math.min(cursor, Math.max(0, queue.length - 1))]
   const view = busy && frame ? frame.state : committed
   const message = (busy ? frame?.message : queue[queue.length - 1]?.message) ?? ''
-  const player = activeMon(view.player)
+  const doubles = formatOf(view) === 'doubles'
+  const commandSlots = livingSlots(committed.player)
+  const actingSlot = commandSlots[Math.min(commandSlot, Math.max(0, commandSlots.length - 1))]?.slot ?? 0
+  const player = monAt(view.player, actingSlot) ?? activeMon(view.player)
   const foe = activeMon(view.foe)
   const mustSwitch = !busy && committed.phase === 'playerMustSwitch'
   const ended = !busy && committed.phase === 'ended'
@@ -106,7 +116,37 @@ export function BattleScreen({
 
   function act(action: Action) {
     if (busy || committed.phase !== 'battle') return
-    play(resolveTurn(committed, action))
+    if (formatOf(committed) !== 'doubles') {
+      play(resolveTurn(committed, action))
+      return
+    }
+    const next = [...queued, { ...action, slot: actingSlot }]
+    if (next.length >= commandSlots.length) {
+      setQueued([])
+      setCommandSlot(0)
+      setPickMove(null)
+      play(resolveTurn(committed, next))
+      return
+    }
+    setQueued(next)
+    setCommandSlot((value) => value + 1)
+    setPickMove(null)
+    setSheet(null)
+  }
+
+  function chooseMove(index: number) {
+    const mon = monAt(committed.player, actingSlot)
+    const move = mon ? moveById(mon.moves[index]?.id ?? '') : undefined
+    if (move && formatOf(committed) === 'doubles' && needsTargetPick(committed, move)) {
+      setPickMove(index)
+      return
+    }
+    if (move && formatOf(committed) === 'doubles' && move.target === 'ally') {
+      const ally = livingSlots(committed.player).find((entry) => entry.slot !== actingSlot)
+      act({ kind: 'move', index, target: ally ? { side: 'player', slot: ally.slot } : undefined })
+      return
+    }
+    act({ kind: 'move', index })
   }
 
   function replace(index: number) {
@@ -116,6 +156,13 @@ export function BattleScreen({
 
   function castItem(itemId: string, target: number) {
     if (!campaign || busy || committed.phase !== 'battle') return
+    if (formatOf(committed) === 'doubles') {
+      campaign.onConsume(itemId)
+      setNote('')
+      setSheet(null)
+      act({ kind: 'item', itemId, target, slot: actingSlot })
+      return
+    }
     const result = resolveTurn(committed, { kind: 'item', itemId, target })
     if (result.frames.length === 0) {
       setNote('现在用不了。')
@@ -129,12 +176,15 @@ export function BattleScreen({
 
   const typed = useTypewriter(message, busy && !reduced)
   const noPp = player.moves.every((slot) => slot.pp <= 0)
-  const canSwitch = view.player.party.some((mon, index) => index !== view.player.active && !mon.fainted)
+  const occupied = new Set((view.player.slots ?? [view.player.active]).filter((index) => index >= 0))
+  const canSwitch = view.player.party.some((mon, index) => !occupied.has(index) && !mon.fainted)
 
   return (
     <section className="battle">
       <header className="topbar light">
-        <span>第 {view.turn} 回合</span>
+        <span>
+          第 {view.turn} 回合 · {doubles ? '双打' : '单打'}
+        </span>
         <button type="button" className="text-btn" onClick={() => setSpeed((value) => (value === 1 ? 2 : 1))}>
           {speed === 1 ? '1×' : '2×'}
         </button>
@@ -144,11 +194,51 @@ export function BattleScreen({
       </header>
       {campaign?.relics && campaign.relics.length > 0 && <RelicBar ids={campaign.relics} />}
 
-      <div className={`stage ${shakeClass(busy ? frame : undefined)}`}>
-        <InfoCard mon={foe} align="foe" onAbility={() => setAbilitySide('foe')} />
-        <Fighter mon={foe} side="foe" frame={busy ? frame : undefined} />
-        <Fighter mon={player} side="player" frame={busy ? frame : undefined} rich={richGlow(busy ? frame : undefined, player, foe)} />
-        <InfoCard mon={player} align="player" onAbility={() => setAbilitySide('player')} />
+      <div className={`stage ${doubles ? 'doubles' : ''} ${shakeClass(busy ? frame : undefined)}`}>
+        <FieldTags state={view} />
+        {doubles ? (
+          <>
+            <div className="slot-row foe">
+              {[0, 1].map((slot) => {
+                const mon = monAt(view.foe, slot)
+                if (!mon) return <div key={slot} className="slot-card empty">空位</div>
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    className={`slot-card foe ${pickMove !== null ? 'targetable' : ''}`}
+                    onClick={() => {
+                      if (pickMove === null) return
+                      act({ kind: 'move', index: pickMove, target: { side: 'foe', slot } })
+                    }}
+                  >
+                    <Fighter mon={mon} side="foe" frame={busy ? frame : undefined} compact />
+                    <InfoCard mon={mon} align="foe" compact onAbility={() => setAbilitySide('foe')} />
+                  </button>
+                )
+              })}
+            </div>
+            <div className="slot-row player">
+              {[0, 1].map((slot) => {
+                const mon = monAt(view.player, slot)
+                if (!mon) return <div key={slot} className="slot-card empty">空位</div>
+                return (
+                  <div key={slot} className={`slot-card player ${!busy && slot === actingSlot ? 'acting' : ''}`}>
+                    <Fighter mon={mon} side="player" frame={busy ? frame : undefined} compact rich={richGlow(busy ? frame : undefined, mon, foe)} />
+                    <InfoCard mon={mon} align="player" compact onAbility={() => setAbilitySide('player')} />
+                  </div>
+                )
+              })}
+            </div>
+          </>
+        ) : (
+          <>
+            <InfoCard mon={foe} align="foe" onAbility={() => setAbilitySide('foe')} />
+            <Fighter mon={foe} side="foe" frame={busy ? frame : undefined} />
+            <Fighter mon={player} side="player" frame={busy ? frame : undefined} rich={richGlow(busy ? frame : undefined, player, foe)} />
+            <InfoCard mon={player} align="player" onAbility={() => setAbilitySide('player')} />
+          </>
+        )}
         <SkillFx frame={busy ? frame : undefined} playerName={player.name} foeName={foe.name} reduced={reduced} />
       </div>
       <button
@@ -185,12 +275,30 @@ export function BattleScreen({
                     foeTypes={foe.types}
                     priorityBonus={typePriorityBonus(player, move)}
                     disabled={busy || slot.pp <= 0}
-                    onClick={() => act({ kind: 'move', index })}
+                    onClick={() => chooseMove(index)}
                   />
                 )
               })}
             </div>
-            <p className="hint dark">长按招式看说明，松手不会出招。</p>
+            <p className="hint dark">
+              {doubles
+                ? `${actingSlot === 0 ? '左位' : '右位'} · ${player.name} 选择指令。长按看说明。`
+                : '长按招式看说明，松手不会出招。'}
+            </p>
+            {doubles && queued.length > 0 && (
+              <button
+                type="button"
+                className="btn ghost dark block"
+                onClick={() => {
+                  setQueued([])
+                  setCommandSlot(0)
+                  setPickMove(null)
+                }}
+              >
+                返回修改左位
+              </button>
+            )}
+            {pickMove !== null && <p className="hint dark">点选要攻击的对手。</p>}
           </>
         )}
         {!mustSwitch && !ended && (
@@ -220,17 +328,19 @@ export function BattleScreen({
         <PartySheet
           title="换谁上场？"
           party={committed.player.party}
-          active={committed.player.active}
+          active={slotsActive(committed)}
+          occupied={committed.player.slots ?? [committed.player.active]}
           allowCancel
           onClose={() => setSheet(null)}
-          onPick={(index) => act({ kind: 'switch', index })}
+          onPick={(index) => act({ kind: 'switch', index, slot: actingSlot })}
         />
       )}
       {mustSwitch && (
         <PartySheet
           title="选择下一只出战的灵兽"
           party={committed.player.party}
-          active={committed.player.active}
+          active={slotsActive(committed)}
+          occupied={committed.player.slots ?? [committed.player.active]}
           onPick={replace}
         />
       )}
@@ -356,12 +466,47 @@ function reflectReady(mon: BattleMon): boolean {
   return abilityById(mon.abilityId)?.effects.some((effect) => effect.kind === 'reflectOnce') ?? false
 }
 
-function InfoCard({ mon, align, onAbility }: { mon: BattleMon; align: 'player' | 'foe'; onAbility: () => void }) {
+function slotsActive(state: BattleState): number {
+  return state.player.slots?.[0] ?? state.player.active
+}
+
+function FieldTags({ state }: { state: BattleState }) {
+  const field = state.field
+  if (!field) return null
+  const tags: string[] = []
+  if (field.trickRoom > 0) tags.push(`戏法空间 ${field.trickRoom}`)
+  if (field.tailwindPlayer > 0) tags.push(`我方顺风 ${field.tailwindPlayer}`)
+  if (field.tailwindFoe > 0) tags.push(`敌方顺风 ${field.tailwindFoe}`)
+  if (field.reflectPlayer > 0) tags.push(`我方反射壁 ${field.reflectPlayer}`)
+  if (field.reflectFoe > 0) tags.push(`敌方反射壁 ${field.reflectFoe}`)
+  if (field.lightScreenPlayer > 0) tags.push(`我方光墙 ${field.lightScreenPlayer}`)
+  if (field.lightScreenFoe > 0) tags.push(`敌方光墙 ${field.lightScreenFoe}`)
+  if (tags.length === 0) return null
+  return (
+    <div className="field-tags">
+      {tags.map((tag) => (
+        <span key={tag}>{tag}</span>
+      ))}
+    </div>
+  )
+}
+
+function InfoCard({
+  mon,
+  align,
+  onAbility,
+  compact = false,
+}: {
+  mon: BattleMon
+  align: 'player' | 'foe'
+  onAbility: () => void
+  compact?: boolean
+}) {
   const ratio = mon.maxHp <= 0 ? 0 : mon.hp / mon.maxHp
   const tone = ratio > 0.5 ? 'high' : ratio > 0.2 ? 'mid' : 'low'
   const stages = stageEntries(effectiveStages(mon))
   return (
-    <article className={`info-card ${align}`} {...pressAbility(onAbility)}>
+    <article className={`info-card ${align}${compact ? ' compact' : ''}`} {...pressAbility(onAbility)}>
       <div className="mon-name">
         <strong>{mon.name}</strong>
         <span>
@@ -421,11 +566,13 @@ function Fighter({
   side,
   frame,
   rich,
+  compact = false,
 }: {
   mon: BattleMon
   side: SideId
   frame: Frame | undefined
   rich?: boolean
+  compact?: boolean
 }) {
   const struck = frame?.hint === 'hit' && frame.hintSide === side
   const faint = frame?.hint === 'faint' && frame.hintSide === side
@@ -444,7 +591,7 @@ function Fighter({
     .filter(Boolean)
     .join(' ')
   return (
-    <div className={`fighter ${side} ${pose}`} key={struck || lunge || enter || faint ? `${side}-${frame?.message}` : side}>
+    <div className={`fighter ${side} ${pose}${compact ? ' compact' : ''}`} key={struck || lunge || enter || faint ? `${side}-${frame?.message}` : side}>
       <PetSprite id={mon.speciesId} fainted={mon.fainted || Boolean(faint)} />
       <i className="platform" />
       {frame?.hintSide === side && frame.delta !== undefined && frame.delta !== 0 && (
@@ -689,6 +836,7 @@ function PartySheet({
   title,
   party,
   active,
+  occupied,
   allowCancel = false,
   onClose,
   onPick,
@@ -696,6 +844,7 @@ function PartySheet({
   title: string
   party: BattleMon[]
   active: number
+  occupied?: number[]
   allowCancel?: boolean
   onClose?: () => void
   onPick: (index: number) => void
@@ -713,7 +862,8 @@ function PartySheet({
         </header>
         <div className="party-list">
           {party.map((mon, index) => {
-            const disabled = mon.fainted || index === active
+            const onField = occupied ? occupied.includes(index) : index === active
+            const disabled = mon.fainted || onField
             return (
               <button key={`${mon.speciesId}-${index}`} type="button" className="party-row" disabled={disabled} onClick={() => onPick(index)}>
                 <PetSprite id={mon.speciesId} fainted={mon.fainted} />
@@ -722,7 +872,7 @@ function PartySheet({
                   <small>
                     {mon.hp}/{mon.maxHp}
                     {mon.status ? ` · ${statusLabel[mon.status]}` : ''}
-                    {mon.fainted ? ' · 倒下' : index === active ? ' · 在场' : ''}
+                    {mon.fainted ? ' · 倒下' : onField ? ' · 在场' : ''}
                     {benchSaveRule(mon) ? (mon.benchSaveUsed ? ' · 月蝶已用' : ' · 月蝶待命') : ''}
                   </small>
                 </span>

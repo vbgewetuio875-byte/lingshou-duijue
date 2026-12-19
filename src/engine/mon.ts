@@ -2,7 +2,9 @@ import { moveById } from '../../data/moves.ts'
 import { speciesById, type SpeciesData, type StatBlock } from '../../data/pets.ts'
 import {
   activeMon,
+  fillOpeningSlots,
   zeroStages,
+  type BattleFormat,
   type BattleMon,
   type BattleState,
   type Side,
@@ -55,7 +57,20 @@ export function partyFromIds(ids: readonly string[], level: number, stages?: Rea
     return monFromSpecies(pet, level, stages?.[id])
   })
   if (party.length === 0) throw new Error('队伍是空的')
-  return { party, active: 0 }
+  const side: Side = { party, active: 0 }
+  fillOpeningSlots(side, 'singles')
+  return side
+}
+
+export function partyFromIdsFormat(
+  ids: readonly string[],
+  level: number,
+  format: BattleFormat,
+  stages?: Readonly<Record<string, number>>,
+): Side {
+  const side = partyFromIds(ids, level, stages)
+  fillOpeningSlots(side, format)
+  return side
 }
 
 /** 测试和工具用的空白灵兽。没写的能力默认 100，HP 默认 80。 */
@@ -98,13 +113,45 @@ export function makeMon(overrides: Partial<BattleMon> = {}): BattleMon {
 
 export function makeBattle(player: BattleMon, foe: BattleMon, seed = 1): BattleState {
   return {
-    player: { party: [player], active: 0 },
-    foe: { party: [foe], active: 0 },
+    player: { party: [player], active: 0, slots: [0] },
+    foe: { party: [foe], active: 0, slots: [0] },
     turn: 1,
     phase: 'battle',
     winner: null,
     seed,
     log: [],
+    format: 'singles',
+  }
+}
+
+export function makeDoublesBattle(
+  player: BattleMon[],
+  foe: BattleMon[],
+  seed = 1,
+): BattleState {
+  const playerSide: Side = { party: player, active: 0 }
+  const foeSide: Side = { party: foe, active: 0 }
+  fillOpeningSlots(playerSide, 'doubles')
+  fillOpeningSlots(foeSide, 'doubles')
+  for (const mon of [...playerSide.party, ...foeSide.party]) mon.justEntered = true
+  return {
+    player: playerSide,
+    foe: foeSide,
+    turn: 1,
+    phase: 'battle',
+    winner: null,
+    seed,
+    log: [],
+    format: 'doubles',
+    field: {
+      trickRoom: 0,
+      tailwindPlayer: 0,
+      tailwindFoe: 0,
+      reflectPlayer: 0,
+      reflectFoe: 0,
+      lightScreenPlayer: 0,
+      lightScreenFoe: 0,
+    },
   }
 }
 

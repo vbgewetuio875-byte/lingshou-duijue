@@ -317,6 +317,90 @@ code {
     radial-gradient(60% 40% at 20% 80%, rgba(80, 120, 160, 0.18), transparent 70%),
     linear-gradient(180deg, #2a211c 0%, #1a1410 42%, #3a2618 100%);
 }
+.stage.doubles {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 8px 6px 6px;
+  gap: 6px;
+}
+.slot-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  min-height: 0;
+}
+.slot-card {
+  appearance: none;
+  border: 1px solid rgba(244, 230, 207, 0.12);
+  background: rgba(22, 16, 12, 0.28);
+  border-radius: 16px;
+  padding: 6px;
+  color: inherit;
+  text-align: left;
+  min-height: 0;
+}
+.slot-card.acting {
+  box-shadow: 0 0 0 2px var(--gold);
+}
+.slot-card.targetable {
+  box-shadow: 0 0 0 2px var(--cinnabar);
+}
+.slot-card.empty {
+  display: grid;
+  place-items: center;
+  color: rgba(244, 230, 207, 0.45);
+  min-height: 120px;
+}
+.slot-card .fighter.compact {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  margin: 0 auto 4px;
+  top: auto;
+  right: auto;
+  left: auto;
+  bottom: auto;
+}
+.slot-card .fighter.compact .pet { width: 72px; height: 72px; }
+.slot-card .info-card.compact {
+  position: relative;
+  width: 100%;
+  top: auto;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  padding: 6px;
+}
+.slot-card .info-card.compact .mon-name strong { font-size: 13px; }
+.field-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  z-index: 3;
+}
+.field-tags span, .format-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(230, 177, 92, 0.2);
+  color: var(--gold);
+  font-style: normal;
+  margin-left: 6px;
+}
+.route-node .format-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  background: #6d4a28;
+  color: #fffaf3;
+  font-weight: 700;
+  vertical-align: 1px;
+}
+.route-node .format-tag.doubles {
+  background: #b63624;
+  color: #fffaf3;
+}
 .stage.shake { animation: shake 0.38s linear; }
 .stage.shake-hard { animation: shake-hard 0.45s linear; }
 .info-card {

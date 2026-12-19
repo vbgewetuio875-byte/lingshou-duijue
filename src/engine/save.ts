@@ -196,6 +196,17 @@ function readAward(value: unknown): MetaStats['lastAward'] {
   }
 }
 
+function readNode(value: unknown): RunState['choices'][number] {
+  const node = value && typeof value === 'object' ? (value as RunState['choices'][number]) : null
+  if (!node) {
+    return { id: 'broken', kind: 'battle', title: '野路', detail: '', foeIds: [], foeLevel: 1, format: 'singles' }
+  }
+  return {
+    ...node,
+    format: node.format === 'doubles' ? 'doubles' : 'singles',
+  }
+}
+
 function readRun(value: unknown): RunState | null {
   if (!value || typeof value !== 'object') return null
   const run = value as Partial<RunState>
@@ -223,8 +234,8 @@ function readRun(value: unknown): RunState | null {
       run.resume === 'reward' || run.resume === 'shop' || run.resume === 'rest' || run.resume === 'event' || run.resume === 'relic'
         ? run.resume
         : 'route',
-    choices: Array.isArray(run.choices) ? run.choices : [],
-    node: run.node ?? null,
+    choices: Array.isArray(run.choices) ? run.choices.map(readNode) : [],
+    node: run.node ? readNode(run.node) : null,
     offers: Array.isArray(run.offers) ? run.offers : [],
     learns: Array.isArray(run.learns) ? run.learns : [],
     shop: Array.isArray(run.shop) ? run.shop : [],

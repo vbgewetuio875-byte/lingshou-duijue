@@ -39,6 +39,8 @@ export interface RouteNode {
   eventId?: string
   /** 神品试炼。打赢后可以招募这只，天赋固定卓越，只在这一趟里。 */
   divine?: boolean
+  /** 本场赛制。旧档没有时按单打。 */
+  format?: 'singles' | 'doubles'
 }
 
 export type RewardOffer =

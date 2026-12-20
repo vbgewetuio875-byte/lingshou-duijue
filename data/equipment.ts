@@ -13,7 +13,7 @@ export type EquipmentEffect =
   | { kind: 'damageReduce'; percent: number }
   | { kind: 'critStage'; amount: number }
   | { kind: 'endTurnHeal'; fraction: number }
-  | { kind: 'statusImmune'; statuses: Array<'poison' | 'burn'> }
+  | { kind: 'statusImmune'; statuses: Array<'poison' | 'toxic' | 'burn'> }
   | { kind: 'speedPercent'; percent: number }
   | { kind: 'exclusivePower'; percent: number }
 
@@ -80,9 +80,9 @@ export const equipment: EquipmentData[] = [
   {
     id: 'gear-clean',
     name: '净身符',
-    description: '带着它的灵兽免疫中毒和灼伤。',
+    description: '带着它的灵兽免疫中毒、剧毒和灼伤。',
     price: 350,
-    effect: { kind: 'statusImmune', statuses: ['poison', 'burn'] },
+    effect: { kind: 'statusImmune', statuses: ['poison', 'toxic', 'burn'] },
   },
   {
     id: 'gear-boots',

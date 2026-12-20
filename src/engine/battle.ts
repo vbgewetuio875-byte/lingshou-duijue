@@ -563,7 +563,7 @@ function healOnSwitch(state: BattleState, mon: BattleMon, log: Log) {
 function gearBlocksStatus(mon: BattleMon, side: SideId, status: string): boolean {
   if (side !== 'player') return false
   const gear = equipmentEffect(mon.equipmentId)
-  return gear?.kind === 'statusImmune' && gear.statuses.includes(status as 'poison' | 'burn')
+  return gear?.kind === 'statusImmune' && gear.statuses.includes(status as 'poison' | 'toxic' | 'burn')
 }
 
 function purifyIfNeeded(state: BattleState, mon: BattleMon, side: SideId, log: Log) {
@@ -595,6 +595,13 @@ function applyEntryBoost(state: BattleState, mon: BattleMon, side: SideId, log: 
 
 function cureImmuneStatus(mon: BattleMon, side: SideId, log: Log) {
   if (!mon.status || mon.fainted) return
+  if (gearBlocksStatus(mon, side, mon.status)) {
+    const label = statusLabel[mon.status]
+    mon.status = null
+    mon.statusCounter = 0
+    log.step(`${mon.name} 的净身符治好了${label}！`, 'status', { hintSide: side })
+    return
+  }
   const immune = statusImmunity(mon, mon.status)
   if (!immune) return
   const label = statusLabel[mon.status]

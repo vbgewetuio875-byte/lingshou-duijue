@@ -478,8 +478,8 @@ export const relics: RelicData[] = [
     id: 'fate-pearl',
     name: '天命珠',
     rarity: 'legendary',
-    description: '己方灵兽的要害造成 1.75 倍伤害。',
-    effects: [{ kind: 'critMultiplier', num: 7, den: 4 }],
+    description: '己方灵兽的要害造成 2.5 倍伤害。',
+    effects: [{ kind: 'critMultiplier', num: 5, den: 2 }],
   },
 ]
 

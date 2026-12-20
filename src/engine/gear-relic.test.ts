@@ -28,7 +28,8 @@ describe('新遗物和新装备', () => {
     expect(equipmentById('gear-doubles')?.price).toBe(350)
     expect(equipmentById('gear-boots')?.price).toBe(450)
     expect(equipmentById('gear-exclusive')?.price).toBe(500)
-    expect(collectRelicMods(['fate-pearl']).critMultiplier).toEqual({ num: 7, den: 4 })
+    expect(collectRelicMods(['fate-pearl']).critMultiplier).toEqual({ num: 5, den: 2 })
+    expect(relicById('fate-pearl')?.description).toBe('己方灵兽的要害造成 2.5 倍伤害。')
   })
 
   it('并肩绳和万军旗只在双打提高己方伤害，对手吃不到焰纹珠', () => {
@@ -153,6 +154,14 @@ describe('新遗物和新装备', () => {
     )
     resolveBoth(clean.state, { kind: 'move', index: 0 }, { kind: 'move', index: 0 }, constantRng(0.01))
     expect(clean.state.player.party[0]?.status).toBeNull()
+
+    const toxic = openFromSides(
+      { party: [fighter('符', { equipmentId: 'gear-clean', moves: [{ id: 'growth', pp: 20, maxPp: 20 }] })], active: 0 },
+      { party: [fighter('剧', { moves: [{ id: 'toxic', pp: 10, maxPp: 10 }], stats: { hp: 200, atk: 40, def: 80, spa: 40, spd: 80, spe: 200 } })], active: 0 },
+      9,
+    )
+    resolveBoth(toxic.state, { kind: 'move', index: 0 }, { kind: 'move', index: 0 }, constantRng(0.01))
+    expect(toxic.state.player.party[0]?.status).toBeNull()
   })
 
   it('双生印、援护铃、换位符、共鸣石、长明灯、天命珠和装备速度', () => {
@@ -221,21 +230,21 @@ describe('新遗物和新装备', () => {
     expect(lamp.state.player.party[1]?.hp).toBe(20)
 
     const pearl = openFromSides(
-      { party: [fighter('珠', { moves: [{ id: 'nightslash', pp: 15, maxPp: 15 }], stats: { hp: 200, atk: 120, def: 80, spa: 40, spd: 80, spe: 200 } })], active: 0 },
+      { party: [fighter('珠', { moves: [{ id: 'tackle', pp: 35, maxPp: 35 }], stats: { hp: 200, atk: 120, def: 80, spa: 40, spd: 80, spe: 200 } })], active: 0 },
       { party: [fighter('靶', { hp: 400, maxHp: 400, moves: [{ id: 'growth', pp: 20, maxPp: 20 }], stats: { hp: 400, atk: 10, def: 80, spa: 10, spd: 80, spe: 10 } })], active: 0 },
       14,
       ['fate-pearl'],
     )
     const normalCrit = openFromSides(
-      { party: [fighter('常', { moves: [{ id: 'nightslash', pp: 15, maxPp: 15 }], stats: { hp: 200, atk: 120, def: 80, spa: 40, spd: 80, spe: 200 } })], active: 0 },
+      { party: [fighter('常', { moves: [{ id: 'tackle', pp: 35, maxPp: 35 }], stats: { hp: 200, atk: 120, def: 80, spa: 40, spd: 80, spe: 200 } })], active: 0 },
       { party: [fighter('靶', { hp: 400, maxHp: 400, moves: [{ id: 'growth', pp: 20, maxPp: 20 }], stats: { hp: 400, atk: 10, def: 80, spa: 10, spd: 80, spe: 10 } })], active: 0 },
       14,
     )
     resolveBoth(pearl.state, { kind: 'move', index: 0 }, { kind: 'move', index: 0 }, constantRng(0.01))
     resolveBoth(normalCrit.state, { kind: 'move', index: 0 }, { kind: 'move', index: 0 }, constantRng(0.01))
-    if (pearl.state.log.some((line) => line.includes('要害'))) {
-      expect(400 - (pearl.state.foe.party[0]?.hp ?? 0)).toBeLessThan(400 - (normalCrit.state.foe.party[0]?.hp ?? 0))
-    }
+    expect(pearl.state.log.some((line) => line.includes('要害'))).toBe(true)
+    expect(normalCrit.state.log.some((line) => line.includes('要害'))).toBe(true)
+    expect(400 - (pearl.state.foe.party[0]?.hp ?? 0)).toBeGreaterThan(400 - (normalCrit.state.foe.party[0]?.hp ?? 0))
 
     const boots = fighter('靴', { equipmentId: 'gear-boots', stats: { hp: 200, atk: 40, def: 80, spa: 40, spd: 80, spe: 100 } })
     expect(effectiveSpeed(boots)).toBe(100)

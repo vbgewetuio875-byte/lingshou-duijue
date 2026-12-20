@@ -36,7 +36,7 @@ export interface DamageInput {
   effDen: number
   burn: boolean
   crit: boolean
-  /** 要害倍率。缺省 2。天命珠把己方要害改成 7/4。 */
+  /** 要害倍率。缺省 2。天命珠把己方要害改成 5/2。 */
   critNum?: number
   critDen?: number
   /** 含 85 和 100。 */

@@ -108,6 +108,7 @@ export function makeMon(overrides: Partial<BattleMon> = {}): BattleMon {
     ...(overrides.uid ? { uid: overrides.uid } : {}),
     ...(overrides.appeared ? { appeared: overrides.appeared } : {}),
     ...(overrides.typeBoosts ? { typeBoosts: overrides.typeBoosts } : {}),
+    ...(overrides.equipmentId ? { equipmentId: overrides.equipmentId } : {}),
   }
 }
 

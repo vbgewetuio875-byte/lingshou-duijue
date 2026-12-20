@@ -11,10 +11,10 @@ import { constantRng, scriptedRng } from './rng.ts'
 
 describe('遗物', () => {
   it('四档数量和稀有度权重', () => {
-    expect(relics.filter((relic) => relic.rarity === 'common')).toHaveLength(11)
-    expect(relics.filter((relic) => relic.rarity === 'rare')).toHaveLength(12)
-    expect(relics.filter((relic) => relic.rarity === 'epic')).toHaveLength(9)
-    expect(relics.filter((relic) => relic.rarity === 'legendary')).toHaveLength(8)
+    expect(relics.filter((relic) => relic.rarity === 'common')).toHaveLength(15)
+    expect(relics.filter((relic) => relic.rarity === 'rare')).toHaveLength(16)
+    expect(relics.filter((relic) => relic.rarity === 'epic')).toHaveLength(12)
+    expect(relics.filter((relic) => relic.rarity === 'legendary')).toHaveLength(11)
     expect(rollRarity(scriptedRng([1]), relicWeights.event)).toBe('common')
     expect(rollRarity(scriptedRng([90]), relicWeights.elite)).toBe('epic')
     expect(rollRarity(scriptedRng([90]), relicWeights.boss)).toBe('legendary')

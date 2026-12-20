@@ -24,7 +24,7 @@ import { itemById } from '../../data/items.ts'
 import { relicById } from '../../data/relics.ts'
 import { computeDamage, critDenominator, pokeRoundDiv, rollMultiHit, scaleFloor } from './damage.ts'
 import { collectRelicMods, relicDamageMultiplier, relicPowerBonus } from './relics.ts'
-import { equipmentTypePercent } from '../../data/equipment.ts'
+import { equipmentEffect, equipmentTypePercent } from '../../data/equipment.ts'
 import { abilityStage } from '../../data/abilityAwaken.ts'
 import { applyBattleItem } from './items.ts'
 import { effectivenessOf } from './effectiveness.ts'
@@ -163,7 +163,9 @@ function actorAt(state: BattleState, side: SideId, slot = 0): BattleMon {
 }
 
 function speedOf(state: BattleState, side: SideId, mon: BattleMon): number {
-  const speed = effectiveSpeed(mon)
+  let speed = effectiveSpeed(mon)
+  const gear = side === 'player' ? equipmentEffect(mon.equipmentId) : null
+  if (gear?.kind === 'speedPercent') speed = Math.max(1, Math.floor((speed * (100 + gear.percent)) / 100))
   return tailwindTurns(state, side) > 0 ? speed * 2 : speed
 }
 
@@ -463,6 +465,7 @@ function syncOutcome(state: BattleState, rng: Rng, log: Log) {
   if (foeAlive === 0) {
     state.phase = 'ended'
     state.winner = 'player'
+    reviveFallen(state, log)
     log.step('你赢得了对决！', 'neutral')
     return
   }
@@ -538,7 +541,14 @@ function switchTo(
     log.step(`对手派出了 ${incoming.name}！`, 'switch', { hintSide: side })
   }
   applyEntryBoost(state, incoming, side, log)
-  if (reason === 'voluntary' && side === 'player') healOnSwitch(state, incoming, log)
+  if (reason === 'voluntary' && side === 'player') {
+    healOnSwitch(state, incoming, log)
+    const stages = collectRelicMods(state.relics ?? []).voluntarySwitchSpe
+    if (stages > 0 && !incoming.fainted) {
+      log.step('换位符发动了！', 'status', { hintSide: 'player' })
+      shiftStage(incoming, 'spe', stages, 'player', log, null)
+    }
+  }
   if (reason === 'forced') applyRelicSwitch(state, incoming, side, log)
 }
 
@@ -548,6 +558,21 @@ function healOnSwitch(state: BattleState, mon: BattleMon, log: Log) {
   const gained = Math.min(mon.maxHp - mon.hp, Math.max(1, Math.floor(mon.maxHp * fraction)))
   mon.hp += gained
   log.step(`${mon.name} 被归位恢复了 ${gained} 点体力！`, 'heal', { hintSide: 'player', delta: gained })
+}
+
+function gearBlocksStatus(mon: BattleMon, side: SideId, status: string): boolean {
+  if (side !== 'player') return false
+  const gear = equipmentEffect(mon.equipmentId)
+  return gear?.kind === 'statusImmune' && gear.statuses.includes(status as 'poison' | 'burn')
+}
+
+function purifyIfNeeded(state: BattleState, mon: BattleMon, side: SideId, log: Log) {
+  if (side !== 'player' || !mon.status || state.purifyUsed) return
+  if (!collectRelicMods(state.relics ?? []).purifyOnce) return
+  state.purifyUsed = true
+  mon.status = null
+  mon.statusCounter = 0
+  log.step(`净化露解除了 ${mon.name} 的异常！`, 'status', { hintSide: side })
 }
 
 function wardPlayerStatus(state: BattleState, side: SideId, rng: Rng): boolean {
@@ -610,6 +635,13 @@ function applyRelicStart(state: BattleState, log: Log) {
       shiftStage(mon, boost.stat, boost.stages, 'player', log, null)
     }
   }
+  if (formatOf(state) === 'doubles' && mods.doublesStartGuard) {
+    log.step('双生印发动了！', 'status', { hintSide: 'player' })
+    for (const entry of livingSlots(state.player)) {
+      shiftStage(entry.mon, 'def', 1, 'player', log, null)
+      shiftStage(entry.mon, 'spd', 1, 'player', log, null)
+    }
+  }
 }
 
 function applyRelicSwitch(state: BattleState, mon: BattleMon, side: SideId, log: Log) {
@@ -635,6 +667,14 @@ function faintMon(state: BattleState, side: SideId, mon: BattleMon, log: Log) {
   mon.debuffLock = null
   log.step(`${mon.name} 倒下了！`, 'faint', { hintSide: side })
   if (side === 'foe') healOnFoeFaint(state, log)
+  if (side === 'player' && formatOf(state) === 'doubles' && collectRelicMods(state.relics ?? []).allyFaintBoost) {
+    log.step('援护铃发动了！', 'status', { hintSide: 'player' })
+    for (const entry of livingSlots(state.player)) {
+      if (entry.mon === mon) continue
+      shiftStage(entry.mon, 'atk', 1, 'player', log, null)
+      shiftStage(entry.mon, 'spa', 1, 'player', log, null)
+    }
+  }
 }
 
 function healRelicTurn(state: BattleState, log: Log) {
@@ -650,6 +690,12 @@ function healRelicTurn(state: BattleState, log: Log) {
       mon.status = null
       mon.statusCounter = 0
       log.step(`清露治好了 ${mon.name} 的异常！`, 'status', { hintSide: 'player' })
+    }
+    const gear = equipmentEffect(mon.equipmentId)
+    if (gear?.kind === 'endTurnHeal' && !mon.fainted && mon.hp > 0 && mon.hp < mon.maxHp) {
+      const gained = Math.min(mon.maxHp - mon.hp, Math.max(1, Math.floor(mon.maxHp * gear.fraction)))
+      mon.hp += gained
+      log.step(`${mon.name} 被回春珠恢复了 ${gained} 点体力！`, 'heal', { hintSide: 'player', delta: gained })
     }
   }
 }
@@ -695,6 +741,19 @@ function noteSpringHit(mon: BattleMon, side: SideId, log: Log) {
   if (hits === 3 && stage < 2 && !mon.fainted && mon.hp > 0) {
     mon.springLock = 2
     log.step(`${mon.name}停住了，接下来 2 回合无法行动！`, 'status', { hintSide: side })
+  }
+}
+
+function reviveFallen(state: BattleState, log: Log) {
+  const fraction = collectRelicMods(state.relics ?? []).reviveFainted
+  if (fraction <= 0) return
+  for (const mon of state.player.party) {
+    if (!mon.fainted && mon.hp > 0) continue
+    mon.fainted = false
+    mon.hp = Math.max(1, Math.floor(mon.maxHp * fraction))
+    mon.status = null
+    mon.statusCounter = 0
+    log.step(`长明灯让 ${mon.name} 以 ${mon.hp} 点体力复活了！`, 'heal', { hintSide: 'player', delta: mon.hp })
   }
 }
 
@@ -770,8 +829,12 @@ function findBenchSaver(state: BattleState, side: SideId, victim: BattleMon): Ba
 function applyIncoming(state: BattleState, side: SideId, mon: BattleMon, amount: number, direct: boolean): Incoming {
   if (amount <= 0 || mon.fainted || mon.hp <= 0) return { dealt: 0, survival: 'none', saver: null }
   if (direct && side === 'player') {
-    const reduce = collectRelicMods(state.relics ?? []).damageReduce
-    if (reduce > 0) amount = Math.max(1, Math.floor((amount * (100 - reduce)) / 100))
+    const mods = collectRelicMods(state.relics ?? [])
+    let reduce = mods.damageReduce
+    if (formatOf(state) === 'doubles') reduce += mods.doublesDamageReduce
+    const gear = equipmentEffect(mon.equipmentId)
+    if (gear?.kind === 'damageReduce') reduce += gear.percent
+    if (reduce > 0) amount = Math.max(1, Math.floor((amount * (100 - Math.min(90, reduce))) / 100))
   }
   const lethal = amount >= mon.hp
   const endure = endureFullRule(mon)
@@ -970,6 +1033,7 @@ function runMove(
 
   if (runUtilityMove(state, mon, move, side, actorSlot, rng, log)) {
     applyHuilan(mon, move, side, log)
+    healAfterStatusMove(state, mon, move, side, log)
     if (!fromExtra) tryExtraMove(state, side, index, rng, log, actorSlot)
     return
   }
@@ -1056,14 +1120,20 @@ function runMove(
       if (fixed && fixed.kind === 'fixedDamage') {
         amount = fixed.amount === 'level' ? mon.level : fixed.amount
       } else {
-        crit = rollCrit(move, rng, collectRelicMods(state.relics ?? []).critStage)
+        const playerMods = side === 'player' ? collectRelicMods(state.relics ?? []) : null
+        const gear = side === 'player' ? equipmentEffect(mon.equipmentId) : null
+        const critBonus = (playerMods?.critStage ?? 0) + (gear?.kind === 'critStage' ? gear.amount : 0)
+        crit = rollCrit(move, rng, critBonus)
         if (move.critAfterTarget && target !== mon && target.movedThisTurn) crit = true
         const category = move.category === 'special' ? 'special' : 'physical'
         const attackStat = category === 'physical' ? 'atk' : 'spa'
         const defenseStat = category === 'physical' ? 'def' : 'spd'
+        const pearl = playerMods?.critMultiplier
         amount = computeDamage({
           level: mon.level,
-          power: boostedPower(state, mon, move),
+          power: boostedPower(state, mon, move, side),
+          critNum: crit && pearl ? pearl.num : undefined,
+          critDen: crit && pearl ? pearl.den : undefined,
           attack: category === 'physical' ? mon.stats.atk : mon.stats.spa,
           defense: category === 'physical' ? target.stats.def : target.stats.spd,
           attackStage: stageOf(mon, category === 'physical' ? 'atk' : 'spa'),
@@ -1082,7 +1152,7 @@ function runMove(
       if (boost && amount > 0) amount = Math.max(1, pokeRoundDiv(amount, boost.num, boost.den))
       const typePower = !fixed ? typePowerFactor(mon, move.type, move.category) : null
       if (typePower && amount > 0) amount = Math.max(1, pokeRoundDiv(amount, typePower.num, typePower.den))
-      const relicPower = !fixed ? relicDamageMultiplier(state.relics, move, mon.speciesId) : null
+      const relicPower = !fixed && side === 'player' ? relicDamageMultiplier(state.relics, move, mon.speciesId) : null
       if (relicPower && amount > 0) amount = Math.max(1, pokeRoundDiv(amount, relicPower.num, relicPower.den))
       if (!fixed && side === 'player' && amount > 0) {
         const mods = collectRelicMods(state.relics ?? [])
@@ -1092,8 +1162,26 @@ function runMove(
           state.firstStrikeUsed = true
           amount = Math.max(1, pokeRoundDiv(amount, 100 + mods.firstStrike, 100))
         }
+        if (mods.doublesPairPower > 0 && formatOf(state) === 'doubles' && livingSlots(state.player).length >= 2) {
+          amount = Math.max(1, pokeRoundDiv(amount, 100 + mods.doublesPairPower, 100))
+        }
+        if (mods.spreadPower > 0 && isSpread(move)) amount = Math.max(1, pokeRoundDiv(amount, 100 + mods.spreadPower, 100))
+        if (mods.multiHitPower > 0 && multi) amount = Math.max(1, pokeRoundDiv(amount, 100 + mods.multiHitPower, 100))
+        if (mods.underlevelPower > 0 && target.level > mon.level) {
+          amount = Math.max(1, pokeRoundDiv(amount, 100 + mods.underlevelPower, 100))
+        }
+        if (mods.doublesArmy > 0 && formatOf(state) === 'doubles') {
+          amount = Math.max(1, pokeRoundDiv(amount, 100 + mods.doublesArmy, 100))
+        }
         const gear = equipmentTypePercent(mon.equipmentId, move.type)
         if (gear > 0) amount = Math.max(1, pokeRoundDiv(amount, 100 + gear, 100))
+        const held = equipmentEffect(mon.equipmentId)
+        if (held?.kind === 'doublesPower' && formatOf(state) === 'doubles') {
+          amount = Math.max(1, pokeRoundDiv(amount, 100 + held.percent, 100))
+        }
+        if (held?.kind === 'exclusivePower' && move.exclusive === mon.speciesId) {
+          amount = Math.max(1, pokeRoundDiv(amount, 100 + held.percent, 100))
+        }
       }
       if (crit) log.step('击中了要害！', 'neutral')
       if (crit && side === 'player' && amount > 0) {
@@ -1107,7 +1195,8 @@ function runMove(
       if (move.category === 'special' && target.abilityId === 'sandarmor' && amount > 0) {
         amount = Math.max(1, Math.floor((amount * 80) / 100))
       }
-      if (spread && amount > 0) amount = Math.max(1, pokeRoundDiv(amount, 3, 4))
+      const army = side === 'player' && formatOf(state) === 'doubles' && collectRelicMods(state.relics ?? []).doublesArmy > 0
+      if (spread && amount > 0 && !army) amount = Math.max(1, pokeRoundDiv(amount, 3, 4))
       const screen = screenFactor(state, targetSide, move.category)
       if (screen && amount > 0) amount = Math.max(1, pokeRoundDiv(amount, screen.num, screen.den))
       const hpBeforeHit = target.hp
@@ -1133,7 +1222,9 @@ function runMove(
         const proc = contactStatusProc(target)
         if (proc && rollChance(proc.chance, rng) && !mon.status) {
           const immune = statusImmunity(mon, proc.status)
-          if (immune) {
+          if (gearBlocksStatus(mon, side, proc.status)) {
+            log.step(`${mon.name} 的净身符挡住了异常！`, 'status', { hintSide: side })
+          } else if (immune) {
             log.step(`${mon.name} 因为${immune.name}，没有中招！`, 'status', { hintSide: side })
           } else if (wardPlayerStatus(state, side, rng)) {
             log.step(`${mon.name} 被净心挡住了异常！`, 'status', { hintSide: side })
@@ -1141,6 +1232,7 @@ function runMove(
             mon.status = proc.status
             mon.statusCounter = proc.status === 'toxic' ? 1 : 0
             log.step(inflictedText(mon.name, proc.status), 'status', { hintSide: side })
+            purifyIfNeeded(state, mon, side, log)
           }
         }
       }
@@ -1219,6 +1311,7 @@ function runMove(
   void lastTarget
   void lastSide
   applyHuilan(mon, move, side, log)
+  healAfterStatusMove(state, mon, move, side, log)
   if (!fromExtra) tryExtraMove(state, side, index, rng, log, actorSlot)
 }
 
@@ -1394,6 +1487,13 @@ function applyEffect(
     if (who.fainted) return
     const extra = effect.stages < 0 && whoSide !== actorSide ? deeperDrop(actor) : 0
     const locking = effect.stages < 0 && whoSide !== actorSide ? persistDebuffSource(actor) : null
+    if (effect.stages < 0 && whoSide === 'player' && actorSide === 'foe') {
+      const ward = collectRelicMods(state.relics ?? []).statDropWard
+      if (ward > 0 && rng.int(1, 100) <= ward) {
+        log.step(`${who.name} 被稳扎带稳住了，能力没有下降！`, 'status', { hintSide: whoSide })
+        return
+      }
+    }
     shiftStage(who, effect.stat, effect.stages - extra, whoSide, log, locking)
     return
   }
@@ -1402,6 +1502,10 @@ function applyEffect(
     if (target.fainted) return
     if (target.status) {
       if (announceStatusFail) log.step('但是失败了！', 'neutral')
+      return
+    }
+    if (gearBlocksStatus(target, targetSide, effect.status)) {
+      log.step(`${target.name} 的净身符挡住了异常！`, 'status', { hintSide: targetSide })
       return
     }
     const immune = statusImmunity(target, effect.status)
@@ -1419,6 +1523,7 @@ function applyEffect(
     else target.statusCounter = 0
     if (targetSide !== actorSide) rememberPersistentStatus(actor, target)
     log.step(inflictedText(target.name, effect.status), 'status', { hintSide: targetSide })
+    purifyIfNeeded(state, target, targetSide, log)
     return
   }
   if (effect.kind === 'confuse') {
@@ -1490,8 +1595,17 @@ function rememberPersistentConfusion(actor: BattleMon, target: BattleMon) {
   ensureLock(target, source).confusion = true
 }
 
-function boostedPower(state: BattleState, mon: BattleMon, move: MoveData): number {
-  const base = relicPowerBonus(state.relics, move.power)
+function healAfterStatusMove(state: BattleState, mon: BattleMon, move: MoveData, side: SideId, log: Log) {
+  if (side !== 'player' || move.category !== 'status' || mon.fainted || mon.hp <= 0 || mon.hp >= mon.maxHp) return
+  const fraction = collectRelicMods(state.relics ?? []).statusMoveHeal
+  if (fraction <= 0) return
+  const gained = Math.min(mon.maxHp - mon.hp, Math.max(1, Math.floor(mon.maxHp * fraction)))
+  mon.hp += gained
+  log.step(`${mon.name} 被共鸣石恢复了 ${gained} 点体力！`, 'heal', { hintSide: side, delta: gained })
+}
+
+function boostedPower(state: BattleState, mon: BattleMon, move: MoveData, side: SideId = 'player'): number {
+  const base = side === 'player' ? relicPowerBonus(state.relics, move.power) : move.power
   if (mon.helpingHand && move.category !== 'status' && base > 0) return Math.max(1, pokeRoundDiv(base, 3, 2))
   return base
 }

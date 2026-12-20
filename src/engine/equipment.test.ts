@@ -76,7 +76,7 @@ describe('装备和遗物图鉴', () => {
     expect(collectRelicMods(['hide']).damageReduce).toBe(10)
     expect(collectRelicMods(['bounty']).winMoney).toBe(20)
     expect(collectRelicMods(['steady']).flinchWard).toBe(true)
-    expect(equipment.length).toBe(19)
+    expect(equipment.length).toBe(26)
 
     const run = { ...startRun('见', 'fox', 4), seenRelics: ['hide', 'core'], relics: ['hide'] }
     const saved = storeRun(emptySlot(), null, run)

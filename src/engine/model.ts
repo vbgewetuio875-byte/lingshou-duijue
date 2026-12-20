@@ -142,6 +142,8 @@ export interface BattleState {
   relicGuardUsed?: boolean
   /** 先发这一仗已经用过。 */
   firstStrikeUsed?: boolean
+  /** 净化露这一仗已经用过。 */
+  purifyUsed?: boolean
   /** 缺省或 singles 是单打。旧对局没有这个字段。 */
   format?: BattleFormat
   field?: FieldClocks

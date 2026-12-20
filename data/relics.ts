@@ -66,6 +66,20 @@ export type RelicEffect =
   | { kind: 'flinchWard' }
   | { kind: 'critHeal'; fraction: number }
   | { kind: 'recoilReduce'; percent: number }
+  | { kind: 'doublesPairPower'; percent: number }
+  | { kind: 'spreadPower'; percent: number }
+  | { kind: 'statDropWard'; chance: number }
+  | { kind: 'doublesDamageReduce'; percent: number }
+  | { kind: 'allyFaintBoost' }
+  | { kind: 'purifyOnce' }
+  | { kind: 'multiHitPower'; percent: number }
+  | { kind: 'voluntarySwitchSpe'; stages: number }
+  | { kind: 'doublesStartGuard' }
+  | { kind: 'statusMoveHeal'; fraction: number }
+  | { kind: 'underlevelPower'; percent: number }
+  | { kind: 'doublesArmy'; percent: number }
+  | { kind: 'reviveFainted'; fraction: number }
+  | { kind: 'critMultiplier'; num: number; den: number }
 
 export interface RelicData {
   id: string
@@ -368,6 +382,104 @@ export const relics: RelicData[] = [
     rarity: 'legendary',
     description: '你受到的反作用伤害降低 50%。',
     effects: [{ kind: 'recoilReduce', percent: 50 }],
+  },
+  {
+    id: 'side-rope',
+    name: '并肩绳',
+    rarity: 'common',
+    description: '双打中，己方场上有两只时，己方招式伤害提高 10%。单打中不生效。',
+    effects: [{ kind: 'doublesPairPower', percent: 10 }],
+  },
+  {
+    id: 'scatter-talisman',
+    name: '散击符',
+    rarity: 'common',
+    description: '己方群体招式的伤害提高 15%。',
+    effects: [{ kind: 'spreadPower', percent: 15 }],
+  },
+  {
+    id: 'steady-strap',
+    name: '稳扎带',
+    rarity: 'common',
+    description: '对手让你的灵兽能力下降时，有 25% 几率无效。',
+    effects: [{ kind: 'statDropWard', chance: 25 }],
+  },
+  {
+    id: 'thin-plate',
+    name: '薄甲片',
+    rarity: 'common',
+    description: '双打中，己方受到的招式伤害降低 8%。单打中不生效。',
+    effects: [{ kind: 'doublesDamageReduce', percent: 8 }],
+  },
+  {
+    id: 'aid-bell',
+    name: '援护铃',
+    rarity: 'rare',
+    description: '双打中队友倒下时，仍在场的己方灵兽攻击和特攻各提高 1 级。单打中不生效。',
+    effects: [{ kind: 'allyFaintBoost' }],
+  },
+  {
+    id: 'purify-dew',
+    name: '净化露',
+    rarity: 'rare',
+    description: '每场战斗一次，己方灵兽陷入异常状态时立刻解除。',
+    effects: [{ kind: 'purifyOnce' }],
+  },
+  {
+    id: 'combo-feather',
+    name: '连击羽',
+    rarity: 'rare',
+    description: '己方连续攻击招式的每一击伤害提高 15%。',
+    effects: [{ kind: 'multiHitPower', percent: 15 }],
+  },
+  {
+    id: 'swap-talisman',
+    name: '换位符',
+    rarity: 'rare',
+    description: '你主动换上场时，新上场的灵兽速度提高 1 级。',
+    effects: [{ kind: 'voluntarySwitchSpe', stages: 1 }],
+  },
+  {
+    id: 'twin-seal',
+    name: '双生印',
+    rarity: 'epic',
+    description: '双打开始时，己方场上灵兽防御和特防各提高 1 级。单打中不生效。',
+    effects: [{ kind: 'doublesStartGuard' }],
+  },
+  {
+    id: 'resonance',
+    name: '共鸣石',
+    rarity: 'epic',
+    description: '己方使用变化招式后，该灵兽回复最大体力的 8%。',
+    effects: [{ kind: 'statusMoveHeal', fraction: 0.08 }],
+  },
+  {
+    id: 'headwind',
+    name: '逆风旗',
+    rarity: 'epic',
+    description: '对手等级高于你的灵兽时，你的灵兽招式伤害提高 20%。',
+    effects: [{ kind: 'underlevelPower', percent: 20 }],
+  },
+  {
+    id: 'army-banner',
+    name: '万军旗',
+    rarity: 'legendary',
+    description: '双打中，己方全体招式伤害提高 15%，并且己方群体招式不再受 0.75 倍削减。单打中不生效。',
+    effects: [{ kind: 'doublesArmy', percent: 15 }],
+  },
+  {
+    id: 'lamp',
+    name: '长明灯',
+    rarity: 'legendary',
+    description: '每场战斗结束时，已倒下的己方灵兽以最大体力的 25% 复活。闯关中有效。',
+    effects: [{ kind: 'reviveFainted', fraction: 0.25 }],
+  },
+  {
+    id: 'fate-pearl',
+    name: '天命珠',
+    rarity: 'legendary',
+    description: '己方灵兽的要害造成 1.75 倍伤害。',
+    effects: [{ kind: 'critMultiplier', num: 7, den: 4 }],
   },
 ]
 

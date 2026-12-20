@@ -36,6 +36,9 @@ export interface DamageInput {
   effDen: number
   burn: boolean
   crit: boolean
+  /** 要害倍率。缺省 2。天命珠把己方要害改成 7/4。 */
+  critNum?: number
+  critDen?: number
   /** 含 85 和 100。 */
   randomRoll: number
   /**
@@ -109,7 +112,11 @@ export function computeDamage(input: DamageInput): number {
   const levelTerm = Math.floor((2 * input.level) / 5 + 2)
   let damage = Math.floor(Math.floor((levelTerm * input.power * attack) / defense) / 50) + 2
 
-  if (input.crit) damage *= 2
+  if (input.crit) {
+    const num = input.critNum ?? 2
+    const den = input.critDen ?? 1
+    damage = den === 1 ? damage * num : pokeRoundDiv(damage, num, den)
+  }
   damage = pokeRoundDiv(damage, input.randomRoll, 100)
   if (input.stab) damage = pokeRoundDiv(damage, 3, 2)
   damage = pokeRoundDiv(damage, input.effNum, input.effDen)

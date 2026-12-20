@@ -366,14 +366,17 @@ export function surrenderRun(run: RunState): RunState {
 
 export function settleBattle(run: RunState, battle: BattleState): RunState {
   if (run.phase !== 'battle') return run
+  const revive = battle.winner === 'player' ? collectRelicMods(run.relics).reviveFainted : 0
   const party = run.party.map((mon) => {
     const fought = battle.player.party.find((entry) => entry.uid === mon.uid)
     if (!fought) return mon
+    const fallen = fought.fainted || fought.hp <= 0
+    const revived = fallen && revive > 0 ? Math.max(1, Math.floor(fought.maxHp * revive)) : 0
     return {
       ...mon,
-      hp: fought.fainted || fought.hp <= 0 ? 0 : fought.hp,
-      status: fought.fainted ? null : fought.status,
-      statusCounter: fought.fainted ? 0 : fought.statusCounter,
+      hp: fallen ? revived : fought.hp,
+      status: fallen ? null : fought.status,
+      statusCounter: fallen ? 0 : fought.statusCounter,
       moves: fought.moves.map((slot) => ({ ...slot })),
     }
   })

@@ -9,6 +9,13 @@ export type EquipmentEffect =
   | { kind: 'healAfterFraction'; fraction: number }
   | { kind: 'ppAfter'; amount: number }
   | { kind: 'typePower'; type: string; percent: number }
+  | { kind: 'doublesPower'; percent: number }
+  | { kind: 'damageReduce'; percent: number }
+  | { kind: 'critStage'; amount: number }
+  | { kind: 'endTurnHeal'; fraction: number }
+  | { kind: 'statusImmune'; statuses: Array<'poison' | 'burn'> }
+  | { kind: 'speedPercent'; percent: number }
+  | { kind: 'exclusivePower'; percent: number }
 
 export interface EquipmentData {
   id: string
@@ -42,6 +49,55 @@ export const equipment: EquipmentData[] = [
     effect: { kind: 'ppAfter', amount: 2 },
   },
   ...typeGear,
+  {
+    id: 'gear-doubles',
+    name: '双打徽章',
+    description: '双打中，带着它的灵兽招式伤害提高 20%。单打中不生效。',
+    price: 350,
+    effect: { kind: 'doublesPower', percent: 20 },
+  },
+  {
+    id: 'gear-plate',
+    name: '铁壁甲',
+    description: '带着它的灵兽受到的招式伤害降低 10%。',
+    price: 350,
+    effect: { kind: 'damageReduce', percent: 10 },
+  },
+  {
+    id: 'gear-crit',
+    name: '会心坠',
+    description: '带着它的灵兽要害等级提高 1。',
+    price: 400,
+    effect: { kind: 'critStage', amount: 1 },
+  },
+  {
+    id: 'gear-spring',
+    name: '回春珠',
+    description: '带着它的灵兽每个回合结束回复最大体力的 1/16。',
+    price: 400,
+    effect: { kind: 'endTurnHeal', fraction: 1 / 16 },
+  },
+  {
+    id: 'gear-clean',
+    name: '净身符',
+    description: '带着它的灵兽免疫中毒和灼伤。',
+    price: 350,
+    effect: { kind: 'statusImmune', statuses: ['poison', 'burn'] },
+  },
+  {
+    id: 'gear-boots',
+    name: '先制靴',
+    description: '带着它的灵兽速度提高 10%。',
+    price: 450,
+    effect: { kind: 'speedPercent', percent: 10 },
+  },
+  {
+    id: 'gear-exclusive',
+    name: '专属徽',
+    description: '带着它的灵兽专属技能伤害提高 20%。',
+    price: 500,
+    effect: { kind: 'exclusivePower', percent: 20 },
+  },
 ]
 
 const byId = new Map(equipment.map((item) => [item.id, item]))
@@ -56,4 +112,8 @@ export function equipmentTypePercent(id: string | undefined, moveType: string): 
   const item = equipmentById(id)
   if (!item || item.effect.kind !== 'typePower' || item.effect.type !== moveType) return 0
   return item.effect.percent
+}
+
+export function equipmentEffect(id: string | undefined): EquipmentEffect | null {
+  return equipmentById(id)?.effect ?? null
 }

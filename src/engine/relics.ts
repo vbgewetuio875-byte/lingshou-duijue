@@ -40,6 +40,20 @@ export interface RelicMods {
   flinchWard: boolean
   critHeal: number
   recoilReduce: number
+  doublesPairPower: number
+  spreadPower: number
+  statDropWard: number
+  doublesDamageReduce: number
+  allyFaintBoost: boolean
+  purifyOnce: boolean
+  multiHitPower: number
+  voluntarySwitchSpe: number
+  doublesStartGuard: boolean
+  statusMoveHeal: number
+  underlevelPower: number
+  doublesArmy: number
+  reviveFainted: number
+  critMultiplier: { num: number; den: number } | null
 }
 
 export function emptyRelicMods(): RelicMods {
@@ -74,6 +88,20 @@ export function emptyRelicMods(): RelicMods {
     flinchWard: false,
     critHeal: 0,
     recoilReduce: 0,
+    doublesPairPower: 0,
+    spreadPower: 0,
+    statDropWard: 0,
+    doublesDamageReduce: 0,
+    allyFaintBoost: false,
+    purifyOnce: false,
+    multiHitPower: 0,
+    voluntarySwitchSpe: 0,
+    doublesStartGuard: false,
+    statusMoveHeal: 0,
+    underlevelPower: 0,
+    doublesArmy: 0,
+    reviveFainted: 0,
+    critMultiplier: null,
   }
 }
 
@@ -183,6 +211,48 @@ function applyEffect(mods: RelicMods, effect: RelicEffect) {
       break
     case 'recoilReduce':
       mods.recoilReduce += effect.percent
+      break
+    case 'doublesPairPower':
+      mods.doublesPairPower += effect.percent
+      break
+    case 'spreadPower':
+      mods.spreadPower += effect.percent
+      break
+    case 'statDropWard':
+      mods.statDropWard += effect.chance
+      break
+    case 'doublesDamageReduce':
+      mods.doublesDamageReduce += effect.percent
+      break
+    case 'allyFaintBoost':
+      mods.allyFaintBoost = true
+      break
+    case 'purifyOnce':
+      mods.purifyOnce = true
+      break
+    case 'multiHitPower':
+      mods.multiHitPower += effect.percent
+      break
+    case 'voluntarySwitchSpe':
+      mods.voluntarySwitchSpe += effect.stages
+      break
+    case 'doublesStartGuard':
+      mods.doublesStartGuard = true
+      break
+    case 'statusMoveHeal':
+      mods.statusMoveHeal += effect.fraction
+      break
+    case 'underlevelPower':
+      mods.underlevelPower += effect.percent
+      break
+    case 'doublesArmy':
+      mods.doublesArmy += effect.percent
+      break
+    case 'reviveFainted':
+      mods.reviveFainted = Math.max(mods.reviveFainted, effect.fraction)
+      break
+    case 'critMultiplier':
+      mods.critMultiplier = { num: effect.num, den: effect.den }
       break
     default:
       break
